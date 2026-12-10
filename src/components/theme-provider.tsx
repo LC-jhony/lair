@@ -83,6 +83,9 @@ export function ThemeProvider({
   disableTransitionOnChange = true,
   ...props
 }: ThemeProviderProps) {
+  const [systemTheme, setSystemTheme] =
+    React.useState<ResolvedTheme>(getSystemTheme)
+
   const [theme, setThemeState] = React.useState<Theme>(() => {
     const storedTheme = localStorage.getItem(storageKey)
     if (isTheme(storedTheme)) {
@@ -101,16 +104,14 @@ export function ThemeProvider({
   )
 
   const applyTheme = React.useCallback(
-    (nextTheme: Theme) => {
+    (nextTheme: ResolvedTheme) => {
       const root = document.documentElement
-      const resolvedTheme =
-        nextTheme === "system" ? getSystemTheme() : nextTheme
       const restoreTransitions = disableTransitionOnChange
         ? disableTransitionsTemporarily()
         : null
 
       root.classList.remove("light", "dark")
-      root.classList.add(resolvedTheme)
+      root.classList.add(nextTheme)
 
       if (restoreTransitions) {
         restoreTransitions()
@@ -119,24 +120,93 @@ export function ThemeProvider({
     [disableTransitionOnChange]
   )
 
+  // Track the OS theme: matchMedia in the browser, the real window theme
+  // (plus its change event) when running inside Tauri.
   React.useEffect(() => {
-    applyTheme(theme)
+    const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
+    const handleMediaChange = () => {
+      setSystemTheme(mediaQuery.matches ? "dark" : "light")
+    }
 
+    mediaQuery.addEventListener("change", handleMediaChange)
+
+    let active = true
+    let unlisten: (() => void) | undefined
+
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window")
+        const appWindow = getCurrentWindow()
+        const windowTheme = await appWindow.theme()
+
+        if (!active) {
+          return
+        }
+
+        if (windowTheme) {
+          setSystemTheme(windowTheme)
+        }
+
+        const stop = await appWindow.onThemeChanged(({ payload }) => {
+          setSystemTheme(payload)
+        })
+
+        if (active) {
+          unlisten = stop
+        } else {
+          stop()
+        }
+      } catch {
+        // Not running inside Tauri: matchMedia is the source of truth.
+      }
+    })()
+
+    return () => {
+      active = false
+      mediaQuery.removeEventListener("change", handleMediaChange)
+      unlisten?.()
+    }
+  }, [])
+
+  // Some webviews do not emit a media-query or theme event when the OS theme
+  // changes, so keep polling the real window theme while "System" is selected.
+  React.useEffect(() => {
     if (theme !== "system") {
       return undefined
     }
 
-    const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
-    const handleChange = () => {
-      applyTheme("system")
+    if (
+      typeof window === "undefined" ||
+      !("__TAURI_INTERNALS__" in window)
+    ) {
+      return undefined
     }
 
-    mediaQuery.addEventListener("change", handleChange)
+    let active = true
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const { getCurrentWindow } = await import("@tauri-apps/api/window")
+          const windowTheme = await getCurrentWindow().theme()
+
+          if (active && windowTheme) {
+            setSystemTheme(windowTheme)
+          }
+        } catch {
+          // Ignore: the window theme API is unavailable.
+        }
+      })()
+    }, 1000)
 
     return () => {
-      mediaQuery.removeEventListener("change", handleChange)
+      active = false
+      window.clearInterval(timer)
     }
-  }, [theme, applyTheme])
+  }, [theme])
+
+  React.useEffect(() => {
+    applyTheme(theme === "system" ? systemTheme : theme)
+  }, [theme, systemTheme, applyTheme])
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

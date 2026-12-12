@@ -7,6 +7,7 @@ import {
   listSites,
   removeSite as removeSiteCommand,
   runningInTauri,
+  syncSites,
   updateSite as updateSiteCommand,
   type DetectedSite,
 } from "@/lib/lair/api"
@@ -49,9 +50,26 @@ export function useSites() {
     }
   }, [])
 
-  useEffect(() => {
-    void refresh()
+  // Every project under ~/Lair becomes a site on its own; scanning again is
+  // harmless because the backend matches them by path.
+  const scan = useCallback(async () => {
+    if (!runningInTauri) {
+      return
+    }
+
+    try {
+      await syncSites()
+      setError(null)
+    } catch (cause) {
+      setError(siteError(cause))
+    }
+
+    await refresh()
   }, [refresh])
+
+  useEffect(() => {
+    void scan()
+  }, [scan])
 
   const sites = runningInTauri ? (liveSites ?? []) : mockSites
 
@@ -117,16 +135,18 @@ export function useSites() {
     async (id: string) => {
       if (!runningInTauri) {
         removeMockSite(id)
-        return
+        return true
       }
 
       try {
         await removeSiteCommand(id)
         await refresh()
+        return true
       } catch (cause) {
         toast.error("Could not remove the site", {
           description: siteError(cause),
         })
+        return false
       }
     },
     [refresh, removeMockSite]
@@ -136,6 +156,7 @@ export function useSites() {
     sites,
     error,
     refresh,
+    scan,
     detect,
     addSite,
     updateSite,

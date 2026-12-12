@@ -4,6 +4,7 @@ export type PanelId =
   | "php"
   | "node"
   | "services"
+  | "database"
   | "mail"
   | "dumps"
   | "debugger"
@@ -60,6 +61,8 @@ export type Site = {
   share: boolean
   shareUrl?: string
   laravelBoost: boolean
+  https?: boolean
+  http?: boolean
   status: DaemonStatus
   worktrees: Worktree[]
   proxies: Proxy[]
@@ -118,6 +121,8 @@ export type LairConfig = {
   language: string
   updateChannel: "stable" | "beta" | "experimental"
   projectFolders: string[]
+  captureDumps: boolean
+  setupCompleted: boolean
 }
 
 export type DumpEntryKind = "dump" | "query" | "log" | "view" | "job"

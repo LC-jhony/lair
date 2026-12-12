@@ -15,6 +15,8 @@ export function createInitialState(): LairState {
       language: "en",
       updateChannel: "experimental",
       projectFolders: ["~/Code", "~/Sites"],
+      captureDumps: true,
+      setupCompleted: false,
     },
     sites: [
       {
@@ -256,7 +258,7 @@ export function createInitialState(): LairState {
     mail: {
       settings: {
         host: "127.0.0.1",
-        port: 1025,
+        port: 2525,
         username: "lair",
         password: "secret",
       },

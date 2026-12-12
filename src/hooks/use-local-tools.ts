@@ -161,21 +161,22 @@ export function useDumpsFeed() {
   const clear = useCallback(async () => {
     if (!runningInTauri) {
       clearMock()
-      return
+      return true
     }
 
     try {
       await clearCapturedDumps()
       await refresh()
+      return true
     } catch (cause) {
       toast.error("Could not clear dumps", { description: toolError(cause) })
+      return false
     }
   }, [clearMock, refresh])
 
   return {
     requests: (runningInTauri ? requests : mockDumps) as (
-      | CapturedDump
-      | DumpRequest
+      CapturedDump | DumpRequest
     )[],
     clear,
     refresh,
@@ -443,6 +444,7 @@ export type LogView = {
   level: LogLevel | string
   source: string
   message: string
+  details?: string
 }
 
 /** The daemon's and sites' log files, read from disk in the desktop app. */
@@ -489,18 +491,20 @@ export function useLogs() {
   const clear = useCallback(async () => {
     if (!runningInTauri) {
       clearLogs()
-      return
+      return true
     }
 
     if (!selected) {
-      return
+      return false
     }
 
     try {
       await clearLogFile(selected)
       setRecords(await readLog(selected))
+      return true
     } catch (cause) {
       toast.error("Could not clear the log", { description: toolError(cause) })
+      return false
     }
   }, [clearLogs, selected])
 
@@ -512,6 +516,7 @@ export function useLogs() {
         source:
           sources.find((source) => source.path === selected)?.label ?? "lair",
         message: record.message,
+        details: record.details,
       }))
     : mockLogs
 

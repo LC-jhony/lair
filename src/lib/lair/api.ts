@@ -26,6 +26,43 @@ export async function invokeDaemon<T>(
 
 export const runningInTauri = isTauri()
 
+/** The main window's size in logical pixels, as configured for Tauri. */
+export function resizeLairWindow(
+  width: number,
+  height: number,
+  resizable: boolean
+) {
+  if (!runningInTauri) {
+    return Promise.resolve()
+  }
+
+  return invokeDaemon<void>("window_resize", { width, height, resizable })
+}
+
+/** Restores the Lair window (size from tauri.conf.json) after the welcome. */
+export function restoreLairWindow() {
+  if (!runningInTauri) {
+    return Promise.resolve()
+  }
+
+  return invokeDaemon<void>("window_main")
+}
+
+/** Removes Lair's configuration and restarts into the welcome screen. */
+export function uninstallLair() {
+  return invokeDaemon<void>("app_uninstall")
+}
+
+/** Opens a URL in the system browser (a new tab in the browser preview). */
+export async function openExternal(url: string) {
+  if (runningInTauri) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener")
+    await openUrl(url)
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer")
+  }
+}
+
 export type RuntimeKindArg = "php" | "node" | "frankenphp"
 
 export type RuntimePackage = {
@@ -44,10 +81,28 @@ export type InstalledRuntimes = {
 }
 
 export type RuntimeProgress = {
-  kind: RuntimeKindArg
+  kind: RuntimeKindArg | "composer"
   version: string
   downloaded: number
   total: number
+}
+
+export type SetupStep = {
+  id: string
+  label: string
+  required: boolean
+  ok: boolean
+  message: string
+}
+
+export type SetupReport = {
+  ok: boolean
+  steps: SetupStep[]
+}
+
+/** Installs the default runtimes, Composer, the Laravel installer and shims. */
+export function runRuntimeSetup(channel: string) {
+  return invokeDaemon<SetupReport>("runtime_setup", { channel })
 }
 
 export type RuntimeIni = {
@@ -60,6 +115,36 @@ export type RuntimeIni = {
 }
 
 export const RUNTIME_PROGRESS_EVENT = "runtime://progress"
+export const SETUP_PROGRESS_EVENT = "setup://progress"
+
+export type SetupProgress = {
+  step: number
+  total: number
+  /// 0 to 1 over the whole setup, not one step.
+  fraction: number
+}
+
+export async function listenSetupProgress(
+  handler: (progress: SetupProgress) => void
+) {
+  const { listen } = await import("@tauri-apps/api/event")
+
+  return listen<SetupProgress>(SETUP_PROGRESS_EVENT, (event) =>
+    handler(event.payload)
+  )
+}
+
+export const UNINSTALL_PROGRESS_EVENT = "uninstall://progress"
+
+export async function listenUninstallProgress(
+  handler: (progress: SetupProgress) => void
+) {
+  const { listen } = await import("@tauri-apps/api/event")
+
+  return listen<SetupProgress>(UNINSTALL_PROGRESS_EVENT, (event) =>
+    handler(event.payload)
+  )
+}
 
 export function fetchRuntimeVersions(
   kind: RuntimeKindArg,
@@ -147,6 +232,30 @@ export type DetectedSite = {
 
 export function listSites() {
   return invokeDaemon<Site[]>("sites_list")
+}
+
+/** Registers the projects under ~/Lair that aren't sites yet. */
+export function syncSites() {
+  return invokeDaemon<Site[]>("sites_sync")
+}
+
+export type ServerStatus = {
+  running: boolean
+  httpPort: number
+  httpsPort: number
+  sites: number
+}
+
+export function getServerStatus() {
+  return invokeDaemon<ServerStatus>("server_status")
+}
+
+export function startServer() {
+  return invokeDaemon<ServerStatus>("server_start")
+}
+
+export function stopServer() {
+  return invokeDaemon<ServerStatus>("server_stop")
 }
 
 export function detectSite(path: string) {
@@ -386,4 +495,91 @@ export type AppVersionsInfo = {
 
 export function getAppVersions() {
   return invokeDaemon<AppVersionsInfo>("app_versions")
+}
+
+export type LairSettings = {
+  domain: string
+  openAtLogin: boolean
+  language: string
+  updateChannel: string
+  projectFolders: string[]
+  captureDumps: boolean
+  setupCompleted: boolean
+  dataDir: string
+}
+
+export function quitApp() {
+  return invokeDaemon<void>("app_quit")
+}
+
+export function restartApp() {
+  return invokeDaemon<void>("app_restart")
+}
+
+export function getSettings() {
+  return invokeDaemon<LairSettings>("settings_get")
+}
+
+export function saveSettings(next: LairSettings) {
+  return invokeDaemon<LairSettings>("settings_save", { next })
+}
+
+export type DatabaseConnection = {
+  id: string
+  name: string
+  engine: string
+  host: string
+  port: number
+  user: string
+  installed: boolean
+  running: boolean
+}
+
+export type DatabaseInfo = { name: string }
+
+export type QueryResult = {
+  columns: string[]
+  rows: string[][]
+  message: string
+}
+
+export function listDatabaseConnections() {
+  return invokeDaemon<DatabaseConnection[]>("databases_connections")
+}
+
+export function listDatabases(id: string) {
+  return invokeDaemon<DatabaseInfo[]>("databases_list", { id })
+}
+
+export function createDatabase(id: string, name: string) {
+  return invokeDaemon<void>("database_create", { id, name })
+}
+
+export function dropDatabase(id: string, name: string) {
+  return invokeDaemon<void>("database_drop", { id, name })
+}
+
+export function runDatabaseQuery(id: string, database: string, sql: string) {
+  return invokeDaemon<QueryResult>("database_query", {
+    id,
+    database,
+    sql,
+  })
+}
+
+export type DatabaseColumn = {
+  name: string
+  dataType: string
+  nullable: boolean
+  primary: boolean
+  references: string | null
+}
+
+export type DatabaseTable = {
+  name: string
+  columns: DatabaseColumn[]
+}
+
+export function databaseTables(id: string, database: string) {
+  return invokeDaemon<DatabaseTable[]>("database_tables", { id, database })
 }

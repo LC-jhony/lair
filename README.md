@@ -1,21 +1,199 @@
-# React + TypeScript + Vite + shadcn/ui
+# Lair
 
-This is a template for a new Vite project with React, TypeScript, and shadcn/ui.
+Lair is a local development environment for PHP and Node sites, shipped as a
+desktop app (Tauri 2). It runs your sites in the background at
+`https://<name>.test` with trusted local HTTPS, manages the PHP and Node
+runtimes, and bundles the tools a Laravel or WordPress project needs: Composer,
+the Laravel installer, a mail catcher, a dump collector, Xdebug, logs, local
+services and a database browser.
 
-## Adding components
+The window is only the control panel: closing it hides Lair to the tray, where
+the server keeps running.
 
-To add components to your app, run the following command:
+## Features
+
+- **Sites** - every project under `~/Lair` is registered as a site with its own
+  `<name>.test` domain, per-site PHP and Node version, and an auto-detected
+  document root (Laravel, WordPress and plain PHP are recognised).
+- **Web server** - a Caddy front (from the FrankenPHP package) routes each site
+  to its PHP-FPM pool, one master per PHP version, and a tiny DNS server answers
+  every `*.test` name. HTTP redirects to HTTPS when the site allows it.
+- **HTTPS** - Lair runs its own certificate authority and issues a certificate
+  per site; one administrator prompt trusts the CA in the system store.
+- **Runtimes** - PHP, Node.js and FrankenPHP are downloaded from the update
+  channel's manifest, with install, uninstall, set-default and a `php.ini`
+  editor per version.
+- **Terminal shims** - `php`, `composer`, `node`, `npm`, `npx`, `frankenphp`
+  and `laravel` point at the managed versions from any terminal.
+- **Services** - PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey,
+  Meilisearch, Typesense and RustFS with their ports and data directories.
+- **Developer tools** - mail catcher (SMTP), dumps collector, Xdebug debugger,
+  logs viewer and a database panel that lists connections, tables and runs
+  queries.
+- **Background app** - tray icon with the site list (each one opens in the
+  browser), quick panels, restart and quit; single instance; open at login on
+  Linux.
+- **First run** - a welcome dialog installs the runtimes, Composer, the shims
+  and the certificate, registers the sites and starts the server.
+- **English and Spanish** UI.
+
+## Stack
+
+| Layer    | Technology                                                    |
+| -------- | ------------------------------------------------------------- |
+| Shell    | [Tauri 2](https://tauri.app) (Rust backend, WebKitGTK/WebView2/WKWebView) |
+| UI       | React 19, TypeScript, Vite 8                                   |
+| Styling  | Tailwind CSS v4, shadcn/ui components on Base UI, Lucide icons |
+| State    | React context stores + hooks that call Tauri commands          |
+| Packages | Bun (npm also works)                                          |
+
+## Platform support
+
+| Platform | App UI & build | Local web server | Open at login |
+| -------- | -------------- | ---------------- | ------------- |
+| Linux    | Yes            | Yes (ports 80/443 via `setcap`, DNS via systemd-resolved) | Yes |
+| macOS    | Yes (DMG)      | Not yet (needs root for ports 80/443) | Not yet |
+| Windows  | Yes (NSIS/MSI) | Not yet (no `php-fpm` on Windows)   | Not yet |
+
+## Requirements
+
+- **Rust** stable (the crate uses edition 2024)
+- **Bun** 1.4+ (the release workflow pins 1.4.4) or npm with Node 20+
+- **Linux** system packages:
+  `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+- **Windows**: the Microsoft Edge WebView2 runtime
+- **macOS**: Xcode command line tools
+
+## Getting started
 
 ```bash
-npx shadcn@latest add button
+bun install          # install frontend dependencies
+bun run tauri dev    # start Vite + the Tauri window
 ```
 
-This will place the ui components in the `src/components` directory.
+The first launch shows the welcome screen; "Set Up Lair" downloads PHP, Node,
+Composer and the shims, creates the certificate authority and starts the server
+once a site exists.
 
-## Using components
+## Scripts
 
-To use the components in your app, import them as follows:
+| Script              | What it does                                  |
+| ------------------- | --------------------------------------------- |
+| `bun run dev`       | Vite dev server only (browser preview)         |
+| `bun run tauri dev` | The desktop app in development                |
+| `bun run build`     | Type-check (`tsc -b`) and build the frontend   |
+| `bun run typecheck` | Type-check both TypeScript projects           |
+| `bun run lint`      | ESLint                                        |
+| `bun run format`    | Prettier                                      |
+| `bun run tauri build` | Production bundles for the current platform |
 
-```tsx
-import { Button } from "@/components/ui/button"
+## Project structure
+
 ```
+.
+├── index.html                 # Vite entry
+├── public/                    # Static assets served as-is
+├── src/                       # React frontend
+│   ├── App.tsx                # Welcome vs. settings root
+│   ├── app/
+│   │   ├── dashboard/         # Dashboard views
+│   │   ├── settings/          # Settings shell, sidebar, nav and panels
+│   │   └── welcome/           # First-run setup dialog
+│   ├── components/            # App components (logo, tray status menu, …) and ui/
+│   ├── hooks/                 # Hooks bridging to Tauri commands
+│   └── lib/
+│       ├── i18n/              # English/Spanish dictionaries
+│       └── lair/              # API bridge, types, store and mock data
+├── src-tauri/                 # Rust backend
+│   ├── src/
+│   │   ├── lib.rs             # Builder, app state and window lifecycle
+│   │   ├── main.rs            # Binary entry point
+│   │   ├── commands.rs        # Every #[tauri::command]
+│   │   ├── server.rs          # PHP-FPM + Caddy + DNS
+│   │   ├── sites.rs           # Project discovery and site registry
+│   │   ├── certs.rs           # Local CA and per-site certificates
+│   │   ├── binaries/          # Runtime manifest, catalog, install, shims, Composer
+│   │   ├── settings.rs        # settings.json
+│   │   ├── services.rs        # Local service registry (databases, caches…)
+│   │   ├── mail.rs            # SMTP catcher
+│   │   ├── dumps.rs           # dump() collector
+│   │   ├── debugger.rs        # Xdebug state
+│   │   ├── logs.rs            # Log sources and viewer
+│   │   ├── database.rs        # Database browser
+│   │   ├── tray.rs            # Tray icon and its menu
+│   │   └── autostart.rs       # Login item (Linux/XDG autostart)
+│   ├── capabilities/          # Tauri permission grants
+│   └── tauri.conf.json        # Product name, window, CSP, bundling
+└── .github/workflows/release.yml
+```
+
+## Architecture
+
+The frontend never touches the system directly: every action goes through a
+Tauri command declared in `src-tauri/src/commands.rs` and typed in
+`src/lib/lair/api.ts`. The Rust side owns the state (`AppState` in `lib.rs`):
+runtime catalog, sites, services, mail, debugger, settings and the running
+server.
+
+### The local server
+
+1. `sites::sync` scans `~/Lair`, detects each project's framework and document
+   root, and registers it as a site (`<name>.test`, collision-suffixed).
+2. `server::caddyfile` renders one Caddy block per site: HTTPS with the site's
+   certificate, `php_fastcgi` to the PHP version's Unix socket, `file_server`,
+   and an HTTP redirect block.
+3. `server::start` launches the DNS responder (port 53, or a free port),
+   one PHP-FPM master per PHP version, and Caddy on ports 80/443. On Linux it
+   first runs the privileged step (`setcap cap_net_bind_service` on the Caddy
+   binary plus a systemd-resolved drop-in for the local TLD) through polkit.
+
+### Data and files
+
+| Path | Contents |
+| ---- | -------- |
+| `~/Lair/` | Projects (the Laravel installer creates them here) |
+| `~/.local/share/lair/settings.json` | App settings (language, domain, login item…) |
+| `~/.local/share/lair/sites.json` | Site registry |
+| `~/.local/share/lair/runtimes/` | Installed PHP/Node/FrankenPHP versions, `default` markers |
+| `~/.local/share/lair/cache/binaries/` | Downloaded manifests and archives |
+| `~/.local/share/lair/certs/` | Lair's CA and the per-site certificates |
+| `~/.local/share/lair/server/` | Caddyfile, Caddy storage and logs |
+| `~/.local/share/lair/run/` | PHP-FPM sockets and pid files |
+| `~/.local/share/lair/mail/` | Captured mail |
+| `~/.local/share/com.jhony.lair/logs/lair.log` | App log |
+
+## Testing and quality
+
+```bash
+cd src-tauri && cargo test    # Rust unit tests (server, DNS, sites, autostart…)
+bun run typecheck            # tsc for both projects
+bun run lint                 # ESLint
+bun run build                # the production frontend build
+```
+
+There is no frontend test runner configured yet.
+
+## Release
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`):
+
+1. The `quality` job runs typecheck, lint, the frontend build and the Rust
+   tests on Ubuntu.
+2. Pushing a tag `v*` (or a manual dispatch) builds:
+   - **Windows** - NSIS and MSI installers (plus a portable executable),
+   - **macOS** - DMG for Apple Silicon and Intel,
+   - **Linux** - AppImage, deb and rpm.
+3. `tauri-action` creates a **draft** release named after the version with all
+   the artifacts attached.
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The version lives in three places and must match: `package.json`,
+`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+
+Installing unsigned artifacts shows Gatekeeper (macOS) or SmartScreen
+(Windows) warnings; signing certificates are configured through the workflow's
+secrets.

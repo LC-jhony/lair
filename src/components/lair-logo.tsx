@@ -1,7 +1,7 @@
 import { cn } from "cn"
 
 /**
- * Lair brand mark: black rounded square with a white L.
+ * Lair brand mark: red-600 rounded square with a white L.
  * Drawn from the provided 200x200 SVG so it scales cleanly at any size.
  */
 export function LairLogo({ className }: { className?: string }) {
@@ -20,7 +20,7 @@ export function LairLogo({ className }: { className?: string }) {
         height="180"
         rx="45"
         ry="45"
-        fill="#000000"
+        fill="#dc2626"
       />
       <path
         d="M 68 66

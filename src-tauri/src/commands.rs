@@ -9,7 +9,7 @@ use crate::{
         Error, composer, config, install, shims,
         manifest::{Channel, compare_versions, platform},
     },
-    certs, database, debugger, dumps, logs, mail, server, services, settings, sites,
+    certs, database, debugger, dumps, logs, mail, server, services, settings, sites, tray,
 };
 const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -610,8 +610,9 @@ pub async fn runtime_setup(
         ))
     }
     .await;
-    step += 1;
     steps.push(SetupStep::new("server", "Web server", true, server_step));
+
+    tray::refresh(&app).await;
 
     emit_setup(&app, TOTAL, TOTAL, 0.0);
 
@@ -646,19 +647,21 @@ pub async fn sites_list(state: State<'_, AppState>) -> Result<Vec<sites::Site>, 
 /// Adds every project under ~/Lair that isn't a site yet, and returns the
 /// new ones.
 #[tauri::command]
-pub async fn sites_sync(state: State<'_, AppState>) -> Result<Vec<sites::Site>, String> {
+pub async fn sites_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<sites::Site>, String> {
     let root = sites::projects_dir()?;
-    let mut list = state.sites.lock().await;
     let php = installed_default(&state.data_dir, "php");
     let node = installed_default(&state.data_dir, "node");
 
-    Ok(sites::sync(
-        &state.data_dir,
-        &mut list,
-        &root,
-        &php,
-        &node,
-    ))
+    let added = {
+        let mut list = state.sites.lock().await;
+        sites::sync(&state.data_dir, &mut list, &root, &php, &node)
+    };
+    tray::refresh(&app).await;
+
+    Ok(added)
 }
 
 #[tauri::command]
@@ -673,7 +676,11 @@ pub fn site_detect(path: String) -> Result<sites::Detected, String> {
 }
 
 #[tauri::command]
-pub async fn site_add(state: State<'_, AppState>, path: String) -> Result<sites::Site, String> {
+pub async fn site_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<sites::Site, String> {
     let dir = std::path::PathBuf::from(&path);
 
     if !dir.is_dir() {
@@ -725,30 +732,44 @@ pub async fn site_add(state: State<'_, AppState>, path: String) -> Result<sites:
         log::warn!("could not issue the certificate for {}: {error}", site.address);
     }
 
+    tray::refresh(&app).await;
+
     Ok(site)
 }
 
 #[tauri::command]
 pub async fn site_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     site: sites::Site,
 ) -> Result<sites::Site, String> {
-    let mut list = state.sites.lock().await;
-    let slot = list
-        .iter_mut()
-        .find(|existing| existing.id == site.id)
-        .ok_or_else(|| format!("no site with id {}", site.id))?;
+    {
+        let mut list = state.sites.lock().await;
+        let slot = list
+            .iter_mut()
+            .find(|existing| existing.id == site.id)
+            .ok_or_else(|| format!("no site with id {}", site.id))?;
 
-    *slot = site.clone();
-    sites::save(&state.data_dir, &list)?;
+        *slot = site.clone();
+        sites::save(&state.data_dir, &list)?;
+    }
+    tray::refresh(&app).await;
     Ok(site)
 }
 
 #[tauri::command]
-pub async fn site_remove(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let mut list = state.sites.lock().await;
-    list.retain(|site| site.id != id);
-    sites::save(&state.data_dir, &list)
+pub async fn site_remove(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    {
+        let mut list = state.sites.lock().await;
+        list.retain(|site| site.id != id);
+        sites::save(&state.data_dir, &list)?;
+    }
+    tray::refresh(&app).await;
+    Ok(())
 }
 
 #[derive(Serialize)]

@@ -99,10 +99,6 @@ const SERVICE_ICONS: Record<string, LucideIcon> = {
   rustfs: HardDriveIcon,
 }
 
-function serviceIcon(id: string) {
-  return SERVICE_ICONS[id] ?? BoxIcon
-}
-
 function formatSize(bytes?: number) {
   if (!bytes) {
     return null
@@ -205,7 +201,7 @@ function ServiceCard({
     installed &&
     service.latestVersion &&
     service.latestVersion !== service.version
-  const Icon = serviceIcon(service.id)
+  const Icon = SERVICE_ICONS[service.id] ?? BoxIcon
   const [port, setPort] = useState(String(service.port ?? ""))
   const versions = service.versions ?? []
   const [picked, setPicked] = useState("")
@@ -239,7 +235,7 @@ function ServiceCard({
               {installed && service.version ? (
                 <Badge variant="secondary">v{service.version}</Badge>
               ) : null}
-              {updatable ? (
+              {updatable && service.latestVersion ? (
                 <Badge
                   variant="outline"
                   className="border-amber-500/40 text-amber-600 dark:text-amber-400"

@@ -31,6 +31,7 @@ import {
   type PostgresExtension,
 } from "@/lib/lair/api"
 import { useLair } from "@/lib/lair/store"
+import { useT, type TranslationKey } from "@/lib/i18n"
 import type { ServiceCategory } from "@/lib/lair/types"
 
 import {
@@ -52,14 +53,38 @@ const CATEGORY_ORDER: ServiceCategory[] = [
   "Debugging",
 ]
 
-const CATEGORY_DESCRIPTIONS: Record<ServiceCategory, string> = {
-  Core: "DNS and HTTP routing that make .test domains work.",
-  Database: "Relational, document and analytical databases.",
-  "Cache & Queue": "Caches, sessions and queue backends.",
-  Search: "Full-text and vector search engines.",
-  Storage: "S3-compatible object storage.",
-  Mail: "The local SMTP server and mailboxes.",
-  Debugging: "Collectors used by the dumps and debugger panels.",
+const CATEGORY_KEYS: Record<
+  ServiceCategory,
+  { label: TranslationKey; description: TranslationKey }
+> = {
+  Core: {
+    label: "services.category.core",
+    description: "services.category.core_desc",
+  },
+  Database: {
+    label: "services.category.database",
+    description: "services.category.database_desc",
+  },
+  "Cache & Queue": {
+    label: "services.category.cache",
+    description: "services.category.cache_desc",
+  },
+  Search: {
+    label: "services.category.search",
+    description: "services.category.search_desc",
+  },
+  Storage: {
+    label: "services.category.storage",
+    description: "services.category.storage_desc",
+  },
+  Mail: {
+    label: "services.category.mail",
+    description: "services.category.mail_desc",
+  },
+  Debugging: {
+    label: "services.category.debugging",
+    description: "services.category.debugging_desc",
+  },
 }
 
 const SERVICE_ICONS: Record<string, LucideIcon> = {
@@ -91,6 +116,7 @@ function formatSize(bytes?: number) {
 }
 
 export function ServicesPanel() {
+  const t = useT()
   const { daemonRunning, setDaemonRunning } = useLair()
   const manager = useServices()
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -99,8 +125,8 @@ export function ServicesPanel() {
     return (
       <div className="flex flex-col gap-6">
         <PanelHeader
-          title="Services"
-          description="Databases, caches, search, storage and debugging tools."
+          title={t("services.title")}
+          description={t("services.desc_offline")}
         />
         <DaemonOffline onStart={() => setDaemonRunning(true)} />
       </div>
@@ -110,8 +136,8 @@ export function ServicesPanel() {
   return (
     <div className="flex flex-col gap-6">
       <PanelHeader
-        title="Services"
-        description="Native processes managed by the Lair daemon, grouped by category."
+        title={t("services.title")}
+        description={t("services.desc")}
       />
 
       {manager.error ? (
@@ -130,8 +156,8 @@ export function ServicesPanel() {
         return (
           <SettingsSection
             key={category}
-            title={category}
-            description={CATEGORY_DESCRIPTIONS[category]}
+            title={t(CATEGORY_KEYS[category].label)}
+            description={t(CATEGORY_KEYS[category].description)}
           >
             <div className="grid gap-3 sm:grid-cols-2">
               {categoryServices.map((service) => (
@@ -152,8 +178,8 @@ export function ServicesPanel() {
 
       {manager.services.length === 0 ? (
         <EmptyState
-          title="No services"
-          description="The daemon has not reported any services yet."
+          title={t("services.none")}
+          description={t("services.none_desc")}
         />
       ) : null}
     </div>
@@ -171,6 +197,7 @@ function ServiceCard({
   expanded: boolean
   onToggle: () => void
 }) {
+  const t = useT()
   const installed = service.status !== "not-installed"
   const running = service.status === "running"
   const busy = manager.busy === service.id
@@ -185,7 +212,10 @@ function ServiceCard({
   const chosen = versions.includes(picked) ? picked : (versions[0] ?? "")
   const versionOptions = versions.map((version) => ({
     value: version,
-    label: version === service.version ? `${version} (installed)` : version,
+    label:
+      version === service.version
+        ? t("services.installed_suffix", { version })
+        : version,
   }))
   const size = formatSize(service.size)
   const connection =
@@ -214,7 +244,9 @@ function ServiceCard({
                   variant="outline"
                   className="border-amber-500/40 text-amber-600 dark:text-amber-400"
                 >
-                  {service.latestVersion} available
+                  {t("services.available", {
+                    version: service.latestVersion,
+                  })}
                 </Badge>
               ) : null}
             </div>
@@ -222,23 +254,29 @@ function ServiceCard({
               <StatusDot
                 tone={running ? "success" : installed ? "warning" : "muted"}
               />
-              {running ? "Running" : installed ? "Stopped" : "Not installed"}
+              {running
+                ? t("general.running")
+                : installed
+                  ? t("general.stopped")
+                  : t("services.not_installed")}
             </div>
           </div>
         </div>
 
         <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 font-mono text-[11px]">
-          <dt className="text-muted-foreground">port</dt>
+          <dt className="text-muted-foreground">{t("services.port")}</dt>
           <dd>{service.port ?? "–"}</dd>
           {service.database ? (
             <>
-              <dt className="text-muted-foreground">database</dt>
+              <dt className="text-muted-foreground">
+                {t("services.database")}
+              </dt>
               <dd className="truncate">{service.database}</dd>
             </>
           ) : null}
-          <dt className="text-muted-foreground">size</dt>
+          <dt className="text-muted-foreground">{t("services.size")}</dt>
           <dd>{size ?? "–"}</dd>
-          <dt className="text-muted-foreground">connection</dt>
+          <dt className="text-muted-foreground">{t("services.connection")}</dt>
           <dd className="truncate" title={connection}>
             {connection ?? "–"}
           </dd>
@@ -248,12 +286,12 @@ function ServiceCard({
           {updatable ? (
             <Button
               size="sm"
-              variant="outline"
+              variant="warning"
               disabled={busy}
               onClick={() => void manager.install(service.id)}
             >
               <RefreshCwIcon />
-              Update
+              {t("runtime.update")}
             </Button>
           ) : null}
           {installed ? (
@@ -262,12 +300,12 @@ function ServiceCard({
                 checked={running}
                 disabled={busy}
                 onCheckedChange={() => void manager.toggleRunning(service.id)}
-                aria-label={`Toggle ${service.name}`}
+                aria-label={t("services.toggle", { name: service.name })}
               />
               <Button
                 size="icon-sm"
-                variant="ghost"
-                aria-label={`Uninstall ${service.name}`}
+                variant="destructive"
+                aria-label={t("services.uninstall", { name: service.name })}
                 disabled={busy}
                 onClick={() => void manager.uninstall(service.id)}
               >
@@ -277,18 +315,19 @@ function ServiceCard({
           ) : (
             <Button
               size="sm"
+              variant="success"
               disabled={busy}
               onClick={() => void manager.install(service.id)}
             >
               <DownloadIcon />
-              {busy ? "Installing…" : "Install"}
+              {busy ? t("runtime.installing") : t("runtime.install")}
             </Button>
           )}
           <Button
             size="icon-sm"
             variant="ghost"
             className="ml-auto"
-            aria-label={`Details for ${service.name}`}
+            aria-label={t("services.details", { name: service.name })}
             onClick={onToggle}
           >
             <ChevronDownIcon
@@ -302,9 +341,9 @@ function ServiceCard({
         <div className="border-t bg-muted/30 px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-medium">Port</p>
+              <p className="text-xs font-medium">{t("services.port_title")}</p>
               <p className="text-[11px] text-muted-foreground">
-                Where the service listens on 127.0.0.1.
+                {t("services.port_desc")}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -316,20 +355,22 @@ function ServiceCard({
               />
               <Button
                 size="sm"
-                variant="outline"
+                variant="success"
                 disabled={busy || !/^\d+$/.test(port)}
                 onClick={() => void manager.setPort(service.id, Number(port))}
               >
-                Save
+                {t("runtime.save")}
               </Button>
             </div>
           </div>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
             <div>
-              <p className="text-xs font-medium">Install version</p>
+              <p className="text-xs font-medium">
+                {t("services.install_version")}
+              </p>
               <p className="text-[11px] text-muted-foreground">
-                One build per release line, the newest patch.
+                {t("services.install_version_desc")}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -341,17 +382,19 @@ function ServiceCard({
               />
               <Button
                 size="sm"
-                variant="outline"
+                variant="success"
                 disabled={busy || !chosen || chosen === service.version}
                 onClick={() => void manager.install(service.id, chosen)}
               >
                 <DownloadIcon />
-                Install
+                {t("runtime.install")}
               </Button>
             </div>
           </div>
 
-          {service.id === "postgres" && installed ? <PostgresExtensions /> : null}
+          {service.id === "postgres" && installed ? (
+            <PostgresExtensions />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -359,6 +402,7 @@ function ServiceCard({
 }
 
 function PostgresExtensions() {
+  const t = useT()
   const { config } = useLair()
   const [extensions, setExtensions] = useState<PostgresExtension[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -404,7 +448,9 @@ function PostgresExtensions() {
 
   return (
     <div className="mt-2 border-t pt-2">
-      <p className="mb-1 text-xs font-medium">PostgreSQL extensions</p>
+      <p className="mb-1 text-xs font-medium">
+        {t("services.pg_extensions")}
+      </p>
       {error ? <p className="text-[11px] text-destructive">{error}</p> : null}
       <div className="divide-y">
         {extensions.map((extension) => (
@@ -419,20 +465,20 @@ function PostgresExtensions() {
             {extension.installed ? (
               <Button
                 size="sm"
-                variant="ghost"
+                variant="destructive"
                 disabled={busy === extension.name}
                 onClick={() => void act(extension.name, "remove")}
               >
-                Remove
+                {t("services.remove")}
               </Button>
             ) : (
               <Button
                 size="sm"
-                variant="outline"
+                variant="success"
                 disabled={busy === extension.name || !extension.latest}
                 onClick={() => void act(extension.name, "install")}
               >
-                Install
+                {t("runtime.install")}
               </Button>
             )}
           </div>

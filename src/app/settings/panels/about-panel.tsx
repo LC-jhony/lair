@@ -1,6 +1,5 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
-  BirdIcon,
   ExternalLinkIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -9,7 +8,15 @@ import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { LairLogo } from "@/components/lair-logo"
+import { Progress } from "@/components/ui/progress"
 import { useAppVersions } from "@/hooks/use-local-tools"
+import { useT } from "@/lib/i18n"
+import {
+  listenUninstallProgress,
+  runningInTauri,
+  uninstallLair,
+} from "@/lib/lair/api"
 
 import {
   FieldList,
@@ -22,70 +29,99 @@ import {
 // Upstream project this settings UI is modelled on:
 // https://github.com/flock-php/flock
 const links = [
-  { label: "GitHub repository", href: "https://github.com/LC-jhony/binaries" },
   {
-    label: "Releases & changelog",
+    labelKey: "about.link.repository",
+    href: "https://github.com/LC-jhony/binaries",
+  },
+  {
+    labelKey: "about.link.releases",
     href: "https://github.com/LC-jhony/binaries/releases",
   },
   {
-    label: "Report an issue",
+    labelKey: "about.link.issue",
     href: "https://github.com/LC-jhony/binaries/issues",
   },
-]
+] as const
 
 export function AboutPanel() {
+  const t = useT()
   const versions = useAppVersions()
   const [confirming, setConfirming] = useState(false)
+  const [uninstalling, setUninstalling] = useState(false)
+  const [overall, setOverall] = useState(0)
+
+  // The backend reports its steps while it removes everything.
+  useEffect(() => {
+    if (!uninstalling) {
+      return
+    }
+
+    let active = true
+    let stop: (() => void) | undefined
+
+    void listenUninstallProgress((progress) => {
+      setOverall(Math.round(Math.min(1, progress.fraction) * 100))
+    }).then((unlisten) => {
+      if (active) {
+        stop = unlisten
+      } else {
+        unlisten()
+      }
+    })
+
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [uninstalling])
 
   return (
     <div className="flex flex-col gap-6">
-      <PanelHeader title="About" description="Versions, links and uninstall." />
+      <PanelHeader
+        title={t("about.title")}
+        description={t("about.description")}
+      />
 
       <div className="flex flex-col gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
-        <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-          <BirdIcon className="size-6" />
-        </div>
+        <LairLogo className="size-12 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h2 className="font-heading text-lg font-semibold">Lair</h2>
             <Badge variant="secondary">v{versions.lair}</Badge>
           </div>
-          <p className="text-sm text-muted-foreground">
-            A local PHP and Laravel development environment without Docker or a
-            virtual machine.
-          </p>
+          <p className="text-sm text-muted-foreground">{t("about.tagline")}</p>
         </div>
         <Button
-          variant="outline"
+          variant="info"
           size="sm"
-          onClick={() => toast.success("Lair is up to date")}
+          onClick={() => toast.success(t("about.up_to_date"))}
         >
           <RefreshCwIcon />
-          Check for updates
+          {t("about.check_updates")}
         </Button>
       </div>
 
-      <SettingsSection title="Versions">
+      <SettingsSection title={t("about.versions")}>
         <FieldList>
-          <FieldRow label="Lair">
+          <FieldRow label={t("about.lair")}>
             <Mono>{versions.lair}</Mono>
           </FieldRow>
-          <FieldRow label="Daemon">
+          <FieldRow label={t("about.daemon")}>
             <Mono>{versions.daemon}</Mono>
           </FieldRow>
-          <FieldRow label="Default PHP">
+          <FieldRow label={t("about.default_php")}>
             <Mono>{versions.php}</Mono>
           </FieldRow>
-          <FieldRow label="Default Node.js">
+          <FieldRow label={t("about.default_node")}>
             <Mono>{versions.node}</Mono>
           </FieldRow>
-          <FieldRow label="Tauri">
+          <FieldRow label={t("about.tauri")}>
             <Mono>{versions.tauri}</Mono>
           </FieldRow>
         </FieldList>
       </SettingsSection>
 
-      <SettingsSection title="Links">
+      <SettingsSection title={t("about.links")}>
         <div className="divide-y">
           {links.map((link) => (
             <a
@@ -93,7 +129,7 @@ export function AboutPanel() {
               href={link.href}
               className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0 hover:text-primary"
             >
-              {link.label}
+              {t(link.labelKey)}
               <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
             </a>
           ))}
@@ -101,38 +137,74 @@ export function AboutPanel() {
       </SettingsSection>
 
       <SettingsSection
-        title="Uninstall"
-        description="Removes the app, its data folder and every installed runtime."
+        title={t("about.uninstall")}
+        description={t("about.uninstall_desc")}
       >
-        {confirming ? (
+        {uninstalling ? (
+          <div className="space-y-2.5 py-1">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-muted-foreground">
+                {t("about.uninstalling")}
+              </span>
+              <span className="font-mono">{overall}%</span>
+            </div>
+            <Progress value={overall} />
+          </div>
+        ) : confirming ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-            <p className="text-sm">
-              This deletes sites and local databases. Are you sure?
-            </p>
+            <p className="text-sm">{t("about.uninstall_confirm")}</p>
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setConfirming(false)}>
-                Cancel
+                {t("about.cancel")}
               </Button>
               <Button
                 variant="destructive"
+                disabled={uninstalling}
                 onClick={() => {
                   setConfirming(false)
-                  toast.error("Uninstall is disabled in this build")
+
+                  if (!runningInTauri) {
+                    toast.info(t("about.uninstall_desktop_only"))
+                    return
+                  }
+
+                  setUninstalling(true)
+                  void uninstallLair()
+                    .then(() => {
+                      // The backend reset its state: a reload shows the
+                      // welcome again.
+                      window.location.reload()
+                    })
+                    .catch((cause) => {
+                      setUninstalling(false)
+                      toast.error(t("about.uninstall_failed"), {
+                        description:
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                      })
+                    })
                 }}
               >
                 <Trash2Icon />
-                Yes, uninstall
+                {uninstalling
+                  ? t("about.uninstalling")
+                  : t("about.yes_uninstall")}
               </Button>
             </div>
           </div>
         ) : (
           <FieldRow
-            label="Uninstall Lair"
-            description="Available even when the daemon is not running."
+            label={t("about.uninstall_lair")}
+            description={t("about.uninstall_available")}
           >
-            <Button variant="destructive" onClick={() => setConfirming(true)}>
+            <Button
+              variant="destructive"
+              disabled={uninstalling}
+              onClick={() => setConfirming(true)}
+            >
               <Trash2Icon />
-              Uninstall
+              {t("about.uninstall_button")}
             </Button>
           </FieldRow>
         )}

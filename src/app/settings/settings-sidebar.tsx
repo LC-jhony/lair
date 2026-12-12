@@ -14,6 +14,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { useT } from "@/lib/i18n"
 import { useLair } from "@/lib/lair/store"
 import type { PanelId } from "@/lib/lair/types"
 
@@ -26,6 +27,7 @@ export function SettingsSidebar({
   active: PanelId
   onSelect: (id: PanelId) => void
 }) {
+  const t = useT()
   const { daemonRunning, setDaemonRunning, versions } = useLair()
   const { setOpenMobile } = useSidebar()
 
@@ -45,23 +47,27 @@ export function SettingsSidebar({
 
       <SidebarContent>
         {settingsNav.map((group) => (
-          <SidebarGroup key={group.label}>
-            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+          <SidebarGroup key={group.labelKey}>
+            <SidebarGroupLabel>{t(group.labelKey)}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => (
                   <SidebarMenuItem key={item.id}>
                     <SidebarMenuButton
                       isActive={active === item.id}
-                      tooltip={item.label}
-                      render={<a href={`#${item.id}`} />}
-                      onClick={() => {
-                        onSelect(item.id)
-                        setOpenMobile(false)
-                      }}
+                      tooltip={t(item.labelKey)}
+                      render={
+                        <a
+                          href={`#${item.id}`}
+                          onClick={() => {
+                            onSelect(item.id)
+                            setOpenMobile(false)
+                          }}
+                        />
+                      }
                     >
-                      <item.icon />
-                      <span>{item.label}</span>
+                      <item.icon className={item.iconClassName} />
+                      <span>{t(item.labelKey)}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ))}
@@ -82,18 +88,18 @@ export function SettingsSidebar({
                     : "size-1.5 rounded-full bg-muted-foreground/40"
                 }
               />
-              Lair {daemonRunning ? "running" : "stopped"}
+              Lair {daemonRunning ? t("sidebar.running") : t("sidebar.stopped")}
             </div>
             <Switch
               checked={daemonRunning}
               onCheckedChange={setDaemonRunning}
-              aria-label="Toggle Lair daemon"
+              aria-label={t("sidebar.toggle")}
             />
           </div>
           <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
             {daemonRunning
-              ? "The daemon is serving sites on demand."
-              : "Start the daemon to manage sites and services."}
+              ? t("sidebar.running_text")
+              : t("sidebar.stopped_text")}
           </p>
         </div>
       </SidebarFooter>

@@ -1,10 +1,8 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
-  FolderIcon,
-  PlusIcon,
+  FolderOpenIcon,
   RefreshCwIcon,
-  XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -13,6 +11,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { useAppVersions } from "@/hooks/use-local-tools"
+import { useSettings } from "@/hooks/use-settings"
 import { useLair } from "@/lib/lair/store"
 
 import {
@@ -24,108 +24,112 @@ import {
   StatusDot,
 } from "../components/settings-primitives"
 
-const languageOptions = [
-  { value: "en", label: "English" },
-  { value: "es", label: "Español" },
-  { value: "pt", label: "Português" },
-  { value: "de", label: "Deutsch" },
-  { value: "ja", label: "日本語" },
-]
+import { LANGUAGES, useT } from "@/lib/i18n"
 
-const themeOptions = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-]
-
-const channelOptions = [
-  { value: "stable", label: "Stable" },
-  { value: "beta", label: "Beta" },
-  { value: "experimental", label: "Experimental" },
-]
+const languageOptions = [...LANGUAGES]
 
 export function GeneralPanel() {
-  const {
-    config,
-    updateConfig,
-    daemonRunning,
-    setDaemonRunning,
-    addProjectFolder,
-    removeProjectFolder,
-    versions,
-  } = useLair()
+  const t = useT()
+  const { daemonRunning, setDaemonRunning } = useLair()
+  const { config, save } = useSettings()
+  const versions = useAppVersions()
   const { theme, setTheme } = useTheme()
-  const [folder, setFolder] = useState("")
+  const [domain, setDomain] = useState(config.domain)
 
-  function handleAddFolder() {
-    const value = folder.trim()
+  const themeOptions = [
+    { value: "system", label: t("general.theme.system") },
+    { value: "light", label: t("general.theme.light") },
+    { value: "dark", label: t("general.theme.dark") },
+  ]
 
-    if (!value) {
-      return
+  const channelOptions = [
+    { value: "stable", label: t("general.channel.stable") },
+    { value: "beta", label: t("general.channel.beta") },
+    { value: "experimental", label: t("general.channel.experimental") },
+  ]
+
+  useEffect(() => {
+    setDomain(config.domain)
+  }, [config.domain])
+
+  async function revealDataDir() {
+    try {
+      const { revealItemInDir } = await import("@tauri-apps/plugin-opener")
+      await revealItemInDir(config.dataDir)
+    } catch (cause) {
+      toast.error(t("general.open_folder_failed"), {
+        description: cause instanceof Error ? cause.message : String(cause),
+      })
     }
-
-    addProjectFolder(value)
-    setFolder("")
-    toast.success("Project folder added", { description: value })
   }
 
   return (
     <div className="flex flex-col gap-6">
       <PanelHeader
-        title="General"
-        description="Global daemon settings, updates, project folders and language."
+        title={t("general.title")}
+        description={t("general.description")}
       />
 
       {!daemonRunning ? (
         <Alert variant="warning">
           <AlertTriangleIcon />
-          <AlertTitle>Lair daemon is stopped</AlertTitle>
+          <AlertTitle>{t("general.daemon_stopped")}</AlertTitle>
           <AlertDescription>
-            Most panels stay disabled until the daemon runs.{" "}
+            {t("general.daemon_stopped_text")}{" "}
             <button
               className="font-medium underline underline-offset-2"
               onClick={() => setDaemonRunning(true)}
             >
-              Start Lair
+              {t("general.start_lair")}
             </button>
           </AlertDescription>
         </Alert>
       ) : null}
 
       <SettingsSection
-        title="Daemon"
-        description="How Lair runs on this machine."
+        title={t("general.section.daemon")}
+        description={t("general.section.daemon_desc")}
       >
         <FieldList>
           <FieldRow
-            label="Status"
+            label={t("general.status")}
             description={
               daemonRunning
-                ? "Serving sites, services and mail."
-                : "Nothing is being served."
+                ? t("general.status_running_desc")
+                : t("general.status_stopped_desc")
             }
           >
             <StatusDot tone={daemonRunning ? "success" : "muted"} />
             <span className="text-sm">
-              {daemonRunning ? "Running" : "Stopped"}
+              {daemonRunning ? t("general.running") : t("general.stopped")}
             </span>
             <Button
-              variant="outline"
+              variant={daemonRunning ? "warning" : "success"}
               size="sm"
               onClick={() => setDaemonRunning(!daemonRunning)}
             >
-              {daemonRunning ? "Stop" : "Start"}
+              {daemonRunning ? t("general.stop") : t("general.start")}
             </Button>
           </FieldRow>
           <FieldRow
-            label="Domain"
-            description={`Sites are reached at <name>${config.domain}.`}
+            label={t("general.domain")}
+            description={t("general.domain_desc", { domain: config.domain })}
             htmlFor="lair-domain"
           >
             <Input
               id="lair-domain"
-              value={config.domain}
-              onChange={(event) => updateConfig({ domain: event.target.value })}
+              value={domain}
+              onChange={(event) => setDomain(event.target.value)}
+              onBlur={() => {
+                if (domain.trim() !== config.domain) {
+                  void save({ domain: domain.trim() || ".test" })
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.currentTarget.blur()
+                }
+              }}
               className="w-24 text-center font-mono"
             />
             <span className="font-mono text-xs text-muted-foreground">
@@ -133,65 +137,66 @@ export function GeneralPanel() {
             </span>
           </FieldRow>
           <FieldRow
-            label="Data folder"
-            description="Sites, databases, runtimes and certificates live here."
+            label={t("general.data_folder")}
+            description={t("general.data_folder_desc")}
           >
             <span className="max-w-64 truncate font-mono text-xs text-muted-foreground">
               {config.dataDir}
             </span>
             <Button
-              variant="outline"
+              variant="info"
               size="sm"
-              onClick={() =>
-                toast.info("The folder picker is not wired in this build")
-              }
+              onClick={() => void revealDataDir()}
             >
-              Change
+              <FolderOpenIcon />
+              {t("general.reveal")}
             </Button>
           </FieldRow>
           <FieldRow
-            label="Open at login"
-            description="Start Lair when you sign in to this machine."
+            label={t("general.open_at_login")}
+            description={t("general.open_at_login_desc")}
             htmlFor="lair-login"
           >
             <Switch
               id="lair-login"
               checked={config.openAtLogin}
-              onCheckedChange={(checked) =>
-                updateConfig({ openAtLogin: checked })
-              }
+              onCheckedChange={(checked) => void save({ openAtLogin: checked })}
             />
           </FieldRow>
         </FieldList>
       </SettingsSection>
 
       <SettingsSection
-        title="Updates"
-        description={`Lair ${versions.lair} is installed.`}
+        title={t("general.section.updates")}
+        description={t("general.installed", { version: versions.lair })}
         action={
           <Button
-            variant="outline"
+            variant="info"
             size="sm"
             onClick={() =>
-              toast.success("Lair is up to date", {
-                description: `You are on the latest ${config.updateChannel} build.`,
+              toast.success(t("general.up_to_date"), {
+                description: t("general.up_to_date_desc", {
+                  channel: config.updateChannel,
+                }),
               })
             }
           >
             <RefreshCwIcon />
-            Check
+            {t("general.check")}
           </Button>
         }
       >
         <FieldList>
           <FieldRow
-            label="Update channel"
-            description="Beta receives builds earlier, with more risk."
+            label={t("general.update_channel")}
+            description={t("general.update_channel_desc")}
           >
             <SettingsSelect
               value={config.updateChannel}
               onValueChange={(value) =>
-                updateConfig({ updateChannel: value as "stable" | "beta" | "experimental" })
+                void save({
+                  updateChannel: value as "stable" | "beta" | "experimental",
+                })
               }
               options={channelOptions}
             />
@@ -199,67 +204,9 @@ export function GeneralPanel() {
         </FieldList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Projects"
-        description="Folders Lair scans when you add sites."
-      >
-        <div className="flex flex-col gap-3">
-          <ul className="flex flex-col gap-2">
-            {config.projectFolders.map((projectFolder) => (
-              <li
-                key={projectFolder}
-                className="flex items-center gap-2 rounded-lg border px-3 py-2"
-              >
-                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                  {projectFolder}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Remove ${projectFolder}`}
-                  onClick={() => {
-                    removeProjectFolder(projectFolder)
-                    toast.success("Project folder removed")
-                  }}
-                >
-                  <XIcon />
-                </Button>
-              </li>
-            ))}
-            {config.projectFolders.length === 0 ? (
-              <li className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-                No project folders yet.
-              </li>
-            ) : null}
-          </ul>
-          <div className="flex gap-2">
-            <Input
-              value={folder}
-              onChange={(event) => setFolder(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  handleAddFolder()
-                }
-              }}
-              placeholder="~/Code/project"
-              className="font-mono text-xs"
-            />
-            <Button
-              variant="outline"
-              onClick={handleAddFolder}
-              disabled={!folder.trim()}
-            >
-              <PlusIcon />
-              Add
-            </Button>
-          </div>
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title="Appearance & language">
+      <SettingsSection title={t("general.appearance")}>
         <FieldList>
-          <FieldRow label="Theme" htmlFor="lair-theme">
+          <FieldRow label={t("general.theme")} htmlFor="lair-theme">
             <SettingsSelect
               id="lair-theme"
               value={theme}
@@ -270,14 +217,14 @@ export function GeneralPanel() {
             />
           </FieldRow>
           <FieldRow
-            label="Language"
-            description="Used across the app and CLI messages."
+            label={t("general.language")}
+            description={t("general.language_desc")}
             htmlFor="lair-language"
           >
             <SettingsSelect
               id="lair-language"
               value={config.language}
-              onValueChange={(value) => updateConfig({ language: value })}
+              onValueChange={(value) => void save({ language: value })}
               options={languageOptions}
             />
           </FieldRow>

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react"
 import {
+  ExternalLinkIcon,
   GlobeIcon,
   NetworkIcon,
   PlusIcon,
+  PowerIcon,
+  RefreshCwIcon,
   ScanSearchIcon,
   Trash2Icon,
   XIcon,
@@ -15,7 +18,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useRuntimeManager } from "@/hooks/use-runtime-manager"
+import { useServer } from "@/hooks/use-server"
 import { useSites } from "@/hooks/use-sites"
+import { openExternal } from "@/lib/lair/api"
+import { useT } from "@/lib/i18n"
 import { useLair } from "@/lib/lair/store"
 import type { Site } from "@/lib/lair/types"
 
@@ -40,7 +46,8 @@ const servedByOptions = [
 function runtimeOptions(
   rows: { version: string; installed: boolean }[],
   current: string,
-  label: string
+  label: string,
+  missing: string
 ) {
   const options = rows
     .filter((row) => row.installed)
@@ -49,7 +56,7 @@ function runtimeOptions(
   if (current && !options.some((option) => option.value === current)) {
     options.unshift({
       value: current,
-      label: `${label} ${current} (not installed)`,
+      label: `${label} ${current} (${missing})`,
     })
   }
 
@@ -57,19 +64,29 @@ function runtimeOptions(
 }
 
 export function SitesPanel() {
+  const t = useT()
   const { daemonRunning, setDaemonRunning } = useLair()
   const manager = useSites()
+  const server = useServer()
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [creating, setCreating] = useState(false)
   const selected =
     manager.sites.find((site) => site.id === selectedId) ?? manager.sites[0]
+
+  function openSite(address: string) {
+    if (server.status && !server.status.running) {
+      toast.warning(t("server.stopped_open"))
+      return
+    }
+
+    void openExternal(`https://${address}`)
+  }
 
   if (!daemonRunning) {
     return (
       <div className="flex flex-col gap-6">
         <PanelHeader
-          title="Sites"
-          description="Local sites, their domains and proxies."
+          title={t("sites.title")}
+          description={t("sites.desc")}
         />
         <DaemonOffline onStart={() => setDaemonRunning(true)} />
       </div>
@@ -79,13 +96,28 @@ export function SitesPanel() {
   return (
     <div className="flex flex-col gap-6">
       <PanelHeader
-        title="Sites"
-        description="Local sites, their domains and proxies."
+        title={t("sites.title")}
+        description={t("sites.desc")}
         actions={
-          <Button size="sm" onClick={() => setCreating((value) => !value)}>
-            <PlusIcon />
-            Add site
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={server.status?.running ? "warning" : "success"}
+              disabled={server.busy || manager.sites.length === 0}
+              onClick={() =>
+                void (server.status?.running ? server.stop() : server.start())
+              }
+            >
+              <PowerIcon />
+              {server.status?.running
+                ? t("server.stop")
+                : t("server.start")}
+            </Button>
+            <Button size="sm" variant="info" onClick={() => void manager.scan()}>
+              <RefreshCwIcon />
+              {t("sites.scan")}
+            </Button>
+          </div>
         }
       />
 
@@ -96,188 +128,75 @@ export function SitesPanel() {
       <div className="grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
         <div className="flex flex-col gap-1 rounded-xl border p-1.5">
           {manager.sites.map((site) => (
-            <button
+            <div
               key={site.id}
-              onClick={() => setSelectedId(site.id)}
               className={cn(
-                "flex items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
+                "group flex items-start gap-1 rounded-lg px-2.5 py-2 transition-colors",
                 site.id === selected?.id ? "bg-muted" : "hover:bg-muted/60"
               )}
             >
-              <StatusDot
-                tone={site.status === "running" ? "success" : "muted"}
-                className="mt-1.5"
-              />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-medium">
-                    {site.name}
+              <button
+                onClick={() => setSelectedId(site.id)}
+                className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              >
+                <StatusDot
+                  tone={site.status === "running" ? "success" : "muted"}
+                  className="mt-1.5"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-sm font-medium">
+                      {site.name}
+                    </span>
+                    {site.framework ? (
+                      <Badge variant="outline" className="shrink-0 text-[10px]">
+                        {site.framework}
+                      </Badge>
+                    ) : null}
                   </span>
-                  {site.framework ? (
-                    <Badge variant="outline" className="shrink-0 text-[10px]">
-                      {site.framework}
-                    </Badge>
-                  ) : null}
+                  <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                    {site.address}
+                  </span>
                 </span>
-                <span className="block truncate font-mono text-[11px] text-muted-foreground">
-                  {site.address}
-                </span>
-              </span>
-            </button>
+              </button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                aria-label={t("sites.open_browser_aria", {
+                  address: site.address,
+                })}
+                onClick={() => openSite(site.address)}
+              >
+                <ExternalLinkIcon />
+              </Button>
+            </div>
           ))}
           {manager.sites.length === 0 ? (
             <p className="px-2 py-4 text-center text-xs text-muted-foreground">
-              No sites yet.
+              {t("sites.none")}
             </p>
           ) : null}
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
-          {creating ? (
-            <CreateSiteCard
-              manager={manager}
-              onCreated={(id) => {
-                setSelectedId(id)
-                setCreating(false)
-              }}
-              onCancel={() => setCreating(false)}
-            />
-          ) : null}
           {selected ? (
-            <SiteDetail key={selected.id} site={selected} manager={manager} />
-          ) : !creating ? (
+            <SiteDetail
+              key={selected.id}
+              site={selected}
+              manager={manager}
+              onOpen={openSite}
+            />
+          ) : (
             <EmptyState
               icon={<GlobeIcon className="size-6" />}
-              title="No site selected"
-              description="Add a site or pick one from the list."
+              title={t("sites.no_selected")}
+              description={t("sites.no_selected_desc")}
             />
-          ) : null}
+          )}
         </div>
       </div>
     </div>
-  )
-}
-
-function CreateSiteCard({
-  manager,
-  onCreated,
-  onCancel,
-}: {
-  manager: SitesManager
-  onCreated: (id: string) => void
-  onCancel: () => void
-}) {
-  const [path, setPath] = useState("")
-  const [detected, setDetected] = useState<{
-    framework: string
-    documentRoot: string
-    kind: string
-    pinned: string | null
-  } | null>(null)
-  const [detecting, setDetecting] = useState(false)
-  const [saving, setSaving] = useState(false)
-
-  async function detect() {
-    if (!path.trim()) {
-      return
-    }
-
-    setDetecting(true)
-
-    try {
-      setDetected(await manager.detect(path.trim()))
-    } finally {
-      setDetecting(false)
-    }
-  }
-
-  async function submit() {
-    if (!path.trim()) {
-      return
-    }
-
-    setSaving(true)
-
-    try {
-      const id = await manager.addSite(path.trim())
-
-      if (id) {
-        onCreated(id)
-      }
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <SettingsSection
-      title="New site"
-      description="Lair detects the framework and document root from the folder."
-      action={
-        <Button variant="ghost" size="icon-sm" onClick={onCancel} aria-label="Cancel">
-          <XIcon />
-        </Button>
-      }
-    >
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <label className="text-xs font-medium" htmlFor="site-path">
-            Path
-          </label>
-          <Input
-            id="site-path"
-            value={path}
-            onChange={(event) => {
-              setPath(event.target.value)
-              setDetected(null)
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                void detect()
-              }
-            }}
-            placeholder="~/Sites/acme"
-            className="font-mono text-xs"
-          />
-        </div>
-        <Button
-          variant="outline"
-          onClick={() => void detect()}
-          disabled={!path.trim() || detecting}
-        >
-          <ScanSearchIcon />
-          {detecting ? "Detecting…" : "Detect"}
-        </Button>
-      </div>
-
-      {detected ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border p-3 text-xs">
-          <Badge variant="secondary">{detected.framework}</Badge>
-          <span className="text-muted-foreground">
-            document root:{" "}
-            <span className="font-mono">{detected.documentRoot}</span>
-          </span>
-          <span className="text-muted-foreground">
-            runtime: <span className="font-mono">{detected.kind}</span>
-          </span>
-          {detected.pinned ? (
-            <span className="text-muted-foreground">
-              pinned in .flockrc: <span className="font-mono">{detected.pinned}</span>
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button onClick={() => void submit()} disabled={!path.trim() || saving}>
-          <PlusIcon />
-          {saving ? "Creating…" : "Create site"}
-        </Button>
-      </div>
-    </SettingsSection>
   )
 }
 
@@ -333,10 +252,13 @@ function TextField({
 function SiteDetail({
   site,
   manager,
+  onOpen,
 }: {
   site: Site
   manager: SitesManager
+  onOpen: (address: string) => void
 }) {
+  const t = useT()
   const php = useRuntimeManager("php")
   const node = useRuntimeManager("node")
   const [domain, setDomain] = useState("")
@@ -375,7 +297,7 @@ function SiteDetail({
     })
     setProxyName("")
     setProxyTarget("")
-    toast.success("Proxy added")
+    toast.success(t("sites.proxy_added"))
   }
 
   async function detectRoot() {
@@ -387,7 +309,7 @@ function SiteDetail({
         framework: detected.framework,
         kind: detected.kind,
       })
-      toast.success("Document root detected", {
+      toast.success(t("sites.docroot_detected"), {
         description: `${detected.framework} → ${detected.documentRoot}`,
       })
     }
@@ -397,28 +319,39 @@ function SiteDetail({
     <>
       <SettingsSection
         title={site.name}
-        description="Site configuration"
+        description={t("sites.config")}
         action={
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => {
-              void manager.removeSite(site.id)
-              toast.success("Site removed", { description: site.name })
-            }}
-          >
-            <Trash2Icon />
-            Remove
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="info"
+              size="sm"
+              onClick={() => onOpen(site.address)}
+            >
+              <ExternalLinkIcon />
+              {t("sites.open_browser")}
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                void manager.removeSite(site.id).then((ok) => {
+                  if (ok) {
+                    toast.success(t("sites.removed"), { description: site.name })
+                  }
+                })
+              }}
+            >
+              <Trash2Icon />
+              {t("services.remove")}
+            </Button>
+          </div>
         }
       >
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {site.framework ? (
             <Badge variant="secondary">{site.framework}</Badge>
           ) : null}
-          {site.kind ? (
-            <Badge variant="outline">{site.kind}</Badge>
-          ) : null}
+          {site.kind ? <Badge variant="outline">{site.kind}</Badge> : null}
           <span className="truncate font-mono text-[11px] text-muted-foreground">
             {site.path}
           </span>
@@ -426,8 +359,8 @@ function SiteDetail({
 
         <FieldList>
           <TextField
-            label="Address"
-            description="Primary URL served by Lair."
+            label={t("sites.address")}
+            description={t("sites.address_desc")}
             value={site.address}
             mono
             onCommit={(address) => patch({ address })}
@@ -435,21 +368,25 @@ function SiteDetail({
 
           <div className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
             <div className="min-w-0 space-y-0.5">
-              <span className="block text-sm font-medium">Document root</span>
+              <span className="block text-sm font-medium">
+                {t("sites.docroot")}
+              </span>
               <p className="text-xs text-muted-foreground">
-                Folder the web server exposes, relative to the site.
+                {t("sites.docroot_desc")}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
               <Input
                 value={site.documentRoot}
-                onChange={(event) => patch({ documentRoot: event.target.value })}
+                onChange={(event) =>
+                  patch({ documentRoot: event.target.value })
+                }
                 className="w-36 font-mono text-xs"
               />
               <Button
                 size="icon-sm"
-                variant="outline"
-                aria-label="Detect document root"
+                variant="info"
+                aria-label={t("sites.detect_docroot")}
                 onClick={() => void detectRoot()}
               >
                 <ScanSearchIcon />
@@ -460,9 +397,9 @@ function SiteDetail({
           <div className="py-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-sm font-medium">Domains</p>
+                <p className="text-sm font-medium">{t("sites.domains")}</p>
                 <p className="text-xs text-muted-foreground">
-                  Every hostname the site answers on.
+                  {t("sites.domains_desc")}
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
@@ -479,10 +416,10 @@ function SiteDetail({
                 />
                 <Button
                   size="icon-sm"
-                  variant="outline"
+                  variant="success"
                   onClick={addDomain}
                   disabled={!domain.trim()}
-                  aria-label="Add domain"
+                  aria-label={t("sites.add_domain")}
                 >
                   <PlusIcon />
                 </Button>
@@ -497,7 +434,7 @@ function SiteDetail({
                 >
                   {item}
                   <button
-                    aria-label={`Remove ${item}`}
+                    aria-label={t("sites.remove_domain", { domain: item })}
                     className="rounded-full transition-colors hover:text-destructive"
                     onClick={() =>
                       patch({
@@ -513,27 +450,37 @@ function SiteDetail({
           </div>
 
           <FieldRow
-            label="PHP version"
-            description="Leaves the field empty to follow Lair's default."
+            label={t("sites.php_version")}
+            description={t("sites.php_version_desc")}
           >
             <SettingsSelect
               value={site.phpVersion}
               onValueChange={(value) => patch({ phpVersion: value })}
-              options={runtimeOptions(php.rows, site.phpVersion, "PHP")}
+              options={runtimeOptions(
+                php.rows,
+                site.phpVersion,
+                "PHP",
+                t("sites.not_installed")
+              )}
             />
           </FieldRow>
 
-          <FieldRow label="Node version">
+          <FieldRow label={t("sites.node_version")}>
             <SettingsSelect
               value={site.nodeVersion}
               onValueChange={(value) => patch({ nodeVersion: value })}
-              options={runtimeOptions(node.rows, site.nodeVersion, "Node")}
+              options={runtimeOptions(
+                node.rows,
+                site.nodeVersion,
+                "Node",
+                t("sites.not_installed")
+              )}
             />
           </FieldRow>
 
           <FieldRow
-            label="Served by"
-            description="PHP-FPM runs php-fpm pools; FrankenPHP serves PHP itself."
+            label={t("sites.served_by")}
+            description={t("sites.served_by_desc")}
           >
             <SettingsSelect
               value={site.servedBy}
@@ -545,41 +492,54 @@ function SiteDetail({
           </FieldRow>
 
           <FieldRow
-            label="Status"
-            description="Whether the site should be served (the Caddy layer is next)."
+            label={t("general.status")}
+            description={t("sites.status_desc")}
           >
-            <StatusDot
-              tone={site.status === "running" ? "success" : "muted"}
-            />
+            <StatusDot tone={site.status === "running" ? "success" : "muted"} />
             <span className="text-sm">
-              {site.status === "running" ? "Running" : "Stopped"}
+              {site.status === "running"
+                ? t("general.running")
+                : t("general.stopped")}
             </span>
             <Switch
               checked={site.status === "running"}
               onCheckedChange={(checked) =>
                 patch({ status: checked ? "running" : "stopped" })
               }
-              aria-label={`Toggle ${site.name}`}
+              aria-label={t("sites.toggle", { name: site.name })}
             />
           </FieldRow>
 
-          <FieldRow
-            label="Reverb"
-            description="Run a websocket server for this site."
-          >
+          <FieldRow label={t("sites.https")} description={t("sites.https_desc")}>
+            <Switch
+              checked={site.https !== false}
+              onCheckedChange={(checked) => patch({ https: checked })}
+              aria-label={t("sites.toggle_https")}
+            />
+          </FieldRow>
+
+          <FieldRow label={t("sites.http")} description={t("sites.http_desc")}>
+            <Switch
+              checked={site.http !== false}
+              onCheckedChange={(checked) => patch({ http: checked })}
+              aria-label={t("sites.toggle_http")}
+            />
+          </FieldRow>
+
+          <FieldRow label="Reverb" description={t("sites.reverb_desc")}>
             <Switch
               checked={site.reverb}
               onCheckedChange={(checked) => patch({ reverb: checked })}
-              aria-label="Toggle Reverb"
+              aria-label={t("sites.toggle_reverb")}
             />
           </FieldRow>
 
           <FieldRow
-            label="Share"
+            label={t("sites.share")}
             description={
               site.share && site.shareUrl
                 ? site.shareUrl
-                : "Expose the site through a Cloudflare tunnel."
+                : t("sites.share_desc")
             }
           >
             <Switch
@@ -592,26 +552,26 @@ function SiteDetail({
                     : undefined,
                 })
               }
-              aria-label="Toggle share"
+              aria-label={t("sites.toggle_share")}
             />
           </FieldRow>
 
           <FieldRow
-            label="Laravel Boost"
-            description="Expose Boost MCP tools to agents working on this site."
+            label={t("sites.boost")}
+            description={t("sites.boost_desc")}
           >
             <Switch
               checked={site.laravelBoost}
               onCheckedChange={(checked) => patch({ laravelBoost: checked })}
-              aria-label="Toggle Laravel Boost"
+              aria-label={t("sites.toggle_boost")}
             />
           </FieldRow>
         </FieldList>
       </SettingsSection>
 
       <SettingsSection
-        title="Proxies"
-        description="Extra hostnames served from a local port or URL through Caddy's reverse_proxy, e.g. ws.acme.test → http://127.0.0.1:8080."
+        title={t("sites.proxies")}
+        description={t("sites.proxies_desc")}
       >
         <div className="flex flex-col gap-2">
           {site.proxies.map((proxy) => (
@@ -628,8 +588,8 @@ function SiteDetail({
               </div>
               <Button
                 size="icon-sm"
-                variant="ghost"
-                aria-label="Remove proxy"
+                variant="destructive"
+                aria-label={t("sites.remove_proxy")}
                 onClick={() =>
                   patch({
                     proxies: site.proxies.filter(
@@ -644,7 +604,7 @@ function SiteDetail({
           ))}
           {site.proxies.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              No proxies for this site.
+              {t("sites.no_proxies")}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
@@ -662,12 +622,12 @@ function SiteDetail({
             />
             <Button
               size="sm"
-              variant="outline"
+              variant="success"
               onClick={addProxyEntry}
               disabled={!proxyName.trim() || !proxyTarget.trim()}
             >
               <PlusIcon />
-              Add proxy
+              {t("sites.add_proxy")}
             </Button>
           </div>
         </div>

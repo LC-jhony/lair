@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useT } from "@/lib/i18n"
 
 export function PanelHeader({
   title,
@@ -119,7 +120,9 @@ export function FieldRow({
           <p className="text-xs text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {children}
+      </div>
     </div>
   )
 }
@@ -154,19 +157,22 @@ export function StatusDot({
 }
 
 export function DaemonOffline({ onStart }: { onStart: () => void }) {
+  const t = useT()
+
   return (
     <div className="flex min-h-80 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-10 text-center">
       <div className="flex size-10 items-center justify-center rounded-full bg-muted">
         <PowerIcon className="size-5 text-muted-foreground" />
       </div>
       <div className="space-y-1">
-        <p className="font-medium">Lair is not running</p>
+        <p className="font-medium">{t("common.daemon_offline_title")}</p>
         <p className="max-w-sm text-sm text-muted-foreground">
-          Start the daemon to manage sites, runtimes and services from this
-          window.
+          {t("common.daemon_offline_text")}
         </p>
       </div>
-      <Button onClick={onStart}>Start Lair</Button>
+      <Button variant="success" onClick={onStart}>
+        {t("common.start_lair")}
+      </Button>
     </div>
   )
 }
@@ -196,35 +202,42 @@ export function EmptyState({
 
 export function CopyButton({
   value,
-  label = "Copy",
+  label,
   size = "sm",
 }: {
   value: string
   label?: string
   size?: "sm" | "default"
 }) {
+  const t = useT()
   const [copied, setCopied] = useState(false)
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      toast.success("Copied to clipboard")
+      toast.success(t("common.copied"))
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
-      toast.error("Could not copy to clipboard")
+      toast.error(t("common.copy_failed"))
     }
   }
 
   return (
     <Button variant="outline" size={size} onClick={copy}>
       {copied ? <CheckIcon /> : <CopyIcon />}
-      {label}
+      {label ?? t("common.copy")}
     </Button>
   )
 }
 
-export function Mono({ children, className }: { children: ReactNode; className?: string }) {
+export function Mono({
+  children,
+  className,
+}: {
+  children: ReactNode
+  className?: string
+}) {
   return (
     <code
       className={cn(
@@ -283,10 +296,7 @@ export function CodeBlock({
 }) {
   return (
     <div
-      className={cn(
-        "overflow-hidden rounded-lg border bg-muted/40",
-        className
-      )}
+      className={cn("overflow-hidden rounded-lg border bg-muted/40", className)}
     >
       <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
         <span className="font-mono text-xs text-muted-foreground">

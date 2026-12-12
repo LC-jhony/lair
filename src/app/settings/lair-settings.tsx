@@ -1,4 +1,9 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
+import {
+  useEffect,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+} from "react"
 import { ChevronRightIcon } from "lucide-react"
 
 import { Separator } from "@/components/ui/separator"
@@ -7,12 +12,14 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar"
-import { useLair } from "@/lib/lair/store"
+import { StatusMenu } from "@/components/status-menu"
+import { useT } from "@/lib/i18n"
+import { runningInTauri } from "@/lib/lair/api"
 import type { PanelId } from "@/lib/lair/types"
 
-import { StatusDot } from "./components/settings-primitives"
 import { PanelErrorBoundary } from "./components/panel-error-boundary"
 import { AboutPanel } from "./panels/about-panel"
+import { DatabasePanel } from "./panels/database-panel"
 import { DebuggerPanel } from "./panels/debugger-panel"
 import { DumpsPanel } from "./panels/dumps-panel"
 import { GeneralPanel } from "./panels/general-panel"
@@ -24,17 +31,20 @@ import { SitesPanel } from "./panels/sites-panel"
 import { getNavItem, settingsNavItems } from "./settings-nav"
 import { SettingsSidebar } from "./settings-sidebar"
 
-const panels: Record<PanelId, () => ReactNode> = {
-  general: () => <GeneralPanel />,
-  sites: () => <SitesPanel />,
-  php: () => <PhpPanel />,
-  node: () => <NodePanel />,
-  services: () => <ServicesPanel />,
-  mail: () => <MailPanel />,
-  dumps: () => <DumpsPanel />,
-  debugger: () => <DebuggerPanel />,
-  logs: () => <LogsPanel />,
-  about: () => <AboutPanel />,
+// Components, not calls: the boundary below can only catch a panel's error
+// if the panel renders inside it.
+const panels: Record<PanelId, ComponentType> = {
+  general: GeneralPanel,
+  sites: SitesPanel,
+  php: PhpPanel,
+  node: NodePanel,
+  services: ServicesPanel,
+  database: DatabasePanel,
+  mail: MailPanel,
+  dumps: DumpsPanel,
+  debugger: DebuggerPanel,
+  logs: LogsPanel,
+  about: AboutPanel,
 }
 
 function panelFromHash(): PanelId {
@@ -44,9 +54,10 @@ function panelFromHash(): PanelId {
 }
 
 export function LairSettings() {
+  const t = useT()
   const [panel, setPanel] = useState<PanelId>(panelFromHash)
-  const { daemonRunning, versions } = useLair()
   const item = getNavItem(panel)
+  const Panel = panels[panel]
 
   // Keep the panel in sync with the URL hash, so #php works from a link,
   // a reload, or the back/forward buttons.
@@ -58,6 +69,32 @@ export function LairSettings() {
       window.removeEventListener("hashchange", sync)
       window.removeEventListener("popstate", sync)
     }
+  }, [])
+
+  // The tray menu asks for a panel with `lair://navigate`.
+  useEffect(() => {
+    if (!runningInTauri) {
+      return
+    }
+
+    let unlisten: (() => void) | undefined
+
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("lair://navigate", (event) => {
+          const id = event.payload as PanelId
+
+          if (settingsNavItems.some((navItem) => navItem.id === id)) {
+            setPanel(id)
+            window.history.pushState(null, "", `#${id}`)
+          }
+        })
+      )
+      .then((dispose) => {
+        unlisten = dispose
+      })
+
+    return () => unlisten?.()
   }, [])
 
   function selectPanel(id: PanelId) {
@@ -85,23 +122,18 @@ export function LairSettings() {
             className="mr-1 data-[orientation=vertical]:h-4"
           />
           <div className="flex min-w-0 items-center gap-1.5 text-sm">
-            <span className="text-muted-foreground">Settings</span>
+            <span className="text-muted-foreground">{t("settings.title")}</span>
             <ChevronRightIcon className="size-3.5 text-muted-foreground" />
-            <span className="truncate font-medium">{item.label}</span>
+            <span className="truncate font-medium">{t(item.labelKey)}</span>
           </div>
-          <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-            <StatusDot tone={daemonRunning ? "success" : "muted"} />
-            <span className="hidden sm:inline">
-              {daemonRunning
-                ? `Lair ${versions.daemon}`
-                : "Daemon stopped"}
-            </span>
+          <div className="ml-auto flex items-center gap-2">
+            <StatusMenu onSelect={selectPanel} />
           </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
             <PanelErrorBoundary resetKey={panel}>
-              {panels[panel]()}
+              <Panel />
             </PanelErrorBoundary>
           </div>
         </div>

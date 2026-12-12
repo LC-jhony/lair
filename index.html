@@ -5,22 +5,7 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lair</title>
-    <script>
-      // Paint the right theme before the first frame: a white flash on a
-      // dark desktop is the first thing a new user would see.
-      ;(() => {
-        try {
-          const stored = localStorage.getItem("theme")
-          const dark =
-            stored === "dark" ||
-            (stored !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches)
-          document.documentElement.classList.add(dark ? "dark" : "light")
-        } catch {
-          // No storage: the React theme provider decides.
-        }
-      })()
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

@@ -14,6 +14,7 @@ import { LairLogo } from "@/components/lair-logo"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
+import { useTheme } from "@/components/theme-provider"
 import {
   listenSetupProgress,
   resizeLairWindow,
@@ -134,6 +135,18 @@ export function WelcomeScreen({
   const [overall, setOverall] = useState(0)
   const [steps, setSteps] = useState<SetupStep[]>([])
   const [error, setError] = useState<string | null>(null)
+
+  // The welcome follows the OS theme: a theme saved by an earlier session
+  // must not override the system's dark/light mode here. The saved
+  // preference comes back when the welcome closes.
+  const { theme, setTheme } = useTheme()
+  const savedTheme = useRef(theme)
+
+  useEffect(() => {
+    setTheme("system")
+
+    return () => setTheme(savedTheme.current)
+  }, [setTheme])
 
   const language = LANGUAGES.some((item) => item.value === config.language)
     ? config.language

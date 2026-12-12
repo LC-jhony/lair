@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -43,9 +43,7 @@ pub fn inbox_name(username: &str) -> String {
         }
     }
 
-    let mut name = name
-        .trim_matches(|c| c == '.' || c == '-')
-        .to_string();
+    let mut name = name.trim_matches(|c| c == '.' || c == '-').to_string();
 
     if name.len() > 64 {
         name.truncate(64);
@@ -143,7 +141,11 @@ pub fn list(data_dir: &Path) -> Vec<Message> {
 
         for file in files.flatten() {
             let path = file.path();
-            if path.extension().map(|extension| extension != "eml").unwrap_or(true) {
+            if path
+                .extension()
+                .map(|extension| extension != "eml")
+                .unwrap_or(true)
+            {
                 continue;
             }
             if let Some(message) = read_summary(&name, &path) {
@@ -158,8 +160,12 @@ pub fn list(data_dir: &Path) -> Vec<Message> {
 
 /// Reads one message, only from inside the mail folder.
 pub fn read_message(data_dir: &Path, path: &str) -> Result<String, String> {
-    let root = root(data_dir).canonicalize().map_err(|error| error.to_string())?;
-    let file = PathBuf::from(path).canonicalize().map_err(|error| error.to_string())?;
+    let root = root(data_dir)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let file = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
 
     if !file.starts_with(&root) {
         return Err(format!("{path} is not a caught message"));
@@ -274,7 +280,10 @@ async fn session(stream: TcpStream, data_dir: PathBuf) -> Result<(), String> {
                 None => {
                     reply(&mut writer, "334 \r\n").await?;
                     line.clear();
-                    let _ = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                    let _ = reader
+                        .read_line(&mut line)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     user_of_plain(line.trim())
                 }
             };
@@ -286,12 +295,18 @@ async fn session(stream: TcpStream, data_dir: PathBuf) -> Result<(), String> {
         } else if upper.starts_with("AUTH LOGIN") {
             reply(&mut writer, "334 VXNlcm5hbWU6\r\n").await?;
             line.clear();
-            let _ = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+            let _ = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| e.to_string())?;
             let user = user_of_login(line.trim());
 
             reply(&mut writer, "334 UGFzc3dvcmQ6\r\n").await?;
             line.clear();
-            let _ = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+            let _ = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| e.to_string())?;
 
             if let Some(user) = user {
                 inbox = inbox_name(&user);
@@ -306,7 +321,10 @@ async fn session(stream: TcpStream, data_dir: PathBuf) -> Result<(), String> {
 
             loop {
                 line.clear();
-                let read = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                let read = reader
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 if read == 0 || line == ".\r\n" || line == ".\n" {
                     break;
                 }
@@ -330,9 +348,7 @@ async fn session(stream: TcpStream, data_dir: PathBuf) -> Result<(), String> {
             } else {
                 match store(&data_dir, &inbox, &body) {
                     Ok(_) => reply(&mut writer, "250 2.0.0 Ok: queued\r\n").await?,
-                    Err(error) => {
-                        reply(&mut writer, &format!("451 4.3.0 {error}\r\n")).await?
-                    }
+                    Err(error) => reply(&mut writer, &format!("451 4.3.0 {error}\r\n")).await?,
                 }
             }
         } else if upper.starts_with("RSET") || upper.starts_with("NOOP") {
@@ -423,7 +439,10 @@ mod tests {
 
             let messages = list(&data);
             assert_eq!(messages.len(), 1);
-            assert_eq!(messages[0].inbox, "app", "the AUTH username picks the inbox");
+            assert_eq!(
+                messages[0].inbox, "app",
+                "the AUTH username picks the inbox"
+            );
             assert_eq!(messages[0].subject, "hi");
 
             server.task.abort();
@@ -446,7 +465,11 @@ mod tests {
         assert_eq!(messages[0].inbox, "acme");
         assert_eq!(messages[0].subject, "Welcome");
         assert_eq!(messages[0].to, vec!["dev@acme.test".to_string()]);
-        assert!(read_message(&data, &messages[0].path).expect("read").contains("Hello there"));
+        assert!(
+            read_message(&data, &messages[0].path)
+                .expect("read")
+                .contains("Hello there")
+        );
         assert!(read_message(&data, "/etc/hostname").is_err());
 
         clear(&data, "").expect("clear");

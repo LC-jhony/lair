@@ -73,7 +73,10 @@ pub fn append(data_dir: &Path, mut entry: Entry) -> Result<Entry, String> {
     text.push_str(&line);
     text.push('\n');
 
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let kept = if lines.len() > MAX_ENTRIES {
         lines[lines.len() - MAX_ENTRIES..].join("\n") + "\n"
     } else {

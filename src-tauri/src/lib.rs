@@ -1,18 +1,24 @@
+mod autostart;
 mod binaries;
+mod certs;
 mod commands;
+mod database;
 mod debugger;
 mod dumps;
 mod logs;
 mod mail;
+mod server;
 mod services;
+mod settings;
 mod sites;
+mod tray;
 
 use std::path::PathBuf;
 
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
-use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_log::{Target, TargetKind};
+use tauri_plugin_opener::OpenerExt;
 
 pub struct AppState {
     pub catalog: tokio::sync::Mutex<binaries::catalog::Catalog>,
@@ -22,6 +28,12 @@ pub struct AppState {
     pub mail: tokio::sync::Mutex<Option<mail::Running>>,
     pub debugger: tokio::sync::Mutex<debugger::DebuggerState>,
     pub debug_space: std::sync::Arc<debugger::DebugSpace>,
+    pub settings: tokio::sync::Mutex<settings::Settings>,
+    /// The main window's size before the welcome screen shrank it, restored
+    /// when the setup finishes so tauri.conf.json stays the source of truth.
+    pub window_size: std::sync::Mutex<Option<(f64, f64)>>,
+    /// The running FPM/Caddy/DNS processes, while the server is on.
+    pub server: tokio::sync::Mutex<Option<server::Running>>,
     pub log_dir: PathBuf,
     pub data_dir: PathBuf,
 }
@@ -62,6 +74,16 @@ fn external_navigation_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First: a second launch focuses the running window instead of
+        // opening another process (two webviews share WebKit's cache and
+        // freeze each other).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([
@@ -82,7 +104,12 @@ pub fn run() {
             commands::runtime_installed,
             commands::runtime_ini_get,
             commands::runtime_ini_set,
+            commands::runtime_setup,
+            commands::certificate_status,
+            commands::certificate_trust,
+            commands::app_uninstall,
             commands::sites_list,
+            commands::sites_sync,
             commands::site_detect,
             commands::site_add,
             commands::site_update,
@@ -115,14 +142,49 @@ pub fn run() {
             commands::logs_sources,
             commands::logs_read,
             commands::logs_clear,
-            commands::app_versions
+            commands::app_versions,
+            commands::window_resize,
+            commands::window_main,
+            commands::app_quit,
+            commands::app_restart,
+            commands::settings_get,
+            commands::settings_save,
+            commands::server_status,
+            commands::server_start,
+            commands::server_stop,
+            commands::databases_connections,
+            commands::databases_list,
+            commands::database_create,
+            commands::database_drop,
+            commands::database_query,
+            commands::database_tables
         ])
         .setup(|app| {
             let data_dir = app.path().data_dir()?.join("lair");
             std::fs::create_dir_all(&data_dir)?;
 
-            let source =
-                binaries::manifest::Source::new(data_dir.join("cache").join("binaries"))?;
+            let saved_settings = settings::load(&data_dir);
+
+            // An entry pointing at an older build is repointed at this one.
+            autostart::refresh();
+
+            // The welcome screen is a small dialog, the Lair window is large.
+            // The window is still hidden here, so sizing it now avoids a flash.
+            let window_size = app.get_webview_window("main").and_then(|window| {
+                let size = window.inner_size().ok()?;
+                let logical = size.to_logical::<f64>(window.scale_factor().ok()?);
+                Some((logical.width, logical.height))
+            });
+
+            if !saved_settings.setup_completed {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_resizable(false);
+                    let _ = window.set_size(tauri::LogicalSize::new(560.0, 780.0));
+                    let _ = window.center();
+                }
+            }
+
+            let source = binaries::manifest::Source::new(data_dir.join("cache").join("binaries"))?;
 
             app.manage(AppState {
                 catalog: tokio::sync::Mutex::new(binaries::catalog::Catalog::new(source)),
@@ -132,6 +194,9 @@ pub fn run() {
                 mail: tokio::sync::Mutex::new(None),
                 debugger: tokio::sync::Mutex::new(debugger::load(&data_dir)),
                 debug_space: std::sync::Arc::new(debugger::DebugSpace::default()),
+                settings: tokio::sync::Mutex::new(saved_settings),
+                window_size: std::sync::Mutex::new(window_size),
+                server: tokio::sync::Mutex::new(None),
                 log_dir: app.path().app_log_dir()?,
                 data_dir,
             });
@@ -149,7 +214,21 @@ pub fn run() {
                 }
             });
 
+            // The tray is the background app: without it, closing the window
+            // would leave no way back in.
+            if let Err(error) = tray::build(app.handle()) {
+                log::warn!("tray: {error}");
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Lair keeps running in the background: closing the window hides
+            // it, and the tray icon (or "Open Lair") brings it back.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
@@ -157,6 +236,18 @@ pub fn run() {
                 let _ = webview.window().show();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // The FPM, Caddy and DNS children must not outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+
+                if let Ok(mut slot) = state.server.try_lock() {
+                    if let Some(mut running) = slot.take() {
+                        running.kill_now();
+                    }
+                }
+            }
+        });
 }

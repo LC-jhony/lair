@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use super::{manifest::Entry, Error};
+use super::{Error, manifest::Entry};
 
 /// Downloads `entry` into a work directory next to `dir`, verifies its
 /// SHA-256 and unpacks it into `dir`, which must not exist yet.
@@ -20,7 +20,10 @@ pub async fn install(
 ) -> Result<(), Error> {
     if !entry.installable() {
         return Err(Error::Yanked(
-            entry.yank_reason(entry.build).unwrap_or("withdrawn").to_string(),
+            entry
+                .yank_reason(entry.build)
+                .unwrap_or("withdrawn")
+                .to_string(),
         ));
     }
 
@@ -75,7 +78,15 @@ async fn install_into(
 ) -> Result<(), Error> {
     let file = work.join(name);
 
-    download(client, &entry.url, &file, &entry.sha256, entry.size, progress).await?;
+    download(
+        client,
+        &entry.url,
+        &file,
+        &entry.sha256,
+        entry.size,
+        progress,
+    )
+    .await?;
 
     let archive = file.clone();
     let target = dir.to_path_buf();
@@ -126,7 +137,10 @@ async fn download(
 fn extract(file: &Path, dir: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dir)?;
 
-    let name = file.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
 
     if name.ends_with(".zip") {
         return extract_zip(file, dir);
@@ -177,7 +191,7 @@ fn extract_zip(file: &Path, dir: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binaries::manifest::{platform, Channel, Source};
+    use crate::binaries::manifest::{Channel, Source, platform};
 
     fn installs_the_newest_of(channel: Channel, package: &str) {
         let cache = std::env::temp_dir().join("lair-manifest-install-test");

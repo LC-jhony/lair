@@ -98,7 +98,8 @@ fn tail(path: &Path, limit: u64) -> Result<String, String> {
     }
 
     let mut data = Vec::new();
-    file.read_to_end(&mut data).map_err(|error| error.to_string())?;
+    file.read_to_end(&mut data)
+        .map_err(|error| error.to_string())?;
     Ok(String::from_utf8_lossy(&data).to_string())
 }
 
@@ -126,7 +127,11 @@ fn log_files(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file() && path.extension().map(|extension| extension == "log").unwrap_or(false)
+            path.is_file()
+                && path
+                    .extension()
+                    .map(|extension| extension == "log")
+                    .unwrap_or(false)
         })
         .collect()
 }
@@ -269,10 +274,20 @@ mod tests {
         let root = std::env::temp_dir().join("lair-logs-test");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("logs")).unwrap();
-        fs::write(root.join("logs/lair.log"), "2026-12-09T10:00:00Z INFO started\n").unwrap();
+        fs::write(
+            root.join("logs/lair.log"),
+            "2026-12-09T10:00:00Z INFO started\n",
+        )
+        .unwrap();
 
         let log_dir = root.join("logs");
-        let entries = read(&log_dir, &[], log_dir.join("lair.log").to_str().unwrap(), 10).expect("read");
+        let entries = read(
+            &log_dir,
+            &[],
+            log_dir.join("lair.log").to_str().unwrap(),
+            10,
+        )
+        .expect("read");
         assert_eq!(entries.len(), 1);
         assert!(read(&log_dir, &[], "/etc/hostname", 10).is_err());
         let _ = fs::remove_dir_all(&root);

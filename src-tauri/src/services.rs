@@ -293,64 +293,161 @@ pub async fn prepare(
     match kind.id {
         "valkey" => launch(
             "valkey-server",
-            vec!["--port".into(), port_s, "--bind".into(), "127.0.0.1".into(), "--dir".into(), data_s],
+            vec![
+                "--port".into(),
+                port_s,
+                "--bind".into(),
+                "127.0.0.1".into(),
+                "--dir".into(),
+                data_s,
+            ],
         ),
         "redis" => launch(
             "redis-server",
-            vec!["--port".into(), port_s, "--bind".into(), "127.0.0.1".into(), "--dir".into(), data_s],
+            vec![
+                "--port".into(),
+                port_s,
+                "--bind".into(),
+                "127.0.0.1".into(),
+                "--dir".into(),
+                data_s,
+            ],
         ),
         "mongodb" => launch(
             "mongod",
-            vec!["--dbpath".into(), data_s, "--port".into(), port_s, "--bind_ip".into(), "127.0.0.1".into()],
+            vec![
+                "--dbpath".into(),
+                data_s,
+                "--port".into(),
+                port_s,
+                "--bind_ip".into(),
+                "127.0.0.1".into(),
+            ],
         ),
         "meilisearch" => {
             let mut launch = launch(
                 "meilisearch",
-                vec!["--http-addr".into(), format!("127.0.0.1:{port}"), "--db-path".into(), data_s, "--no-analytics".into()],
+                vec![
+                    "--http-addr".into(),
+                    format!("127.0.0.1:{port}"),
+                    "--db-path".into(),
+                    data_s,
+                    "--no-analytics".into(),
+                ],
             )?;
             launch.env.push(("MEILI_ENV".into(), "development".into()));
             Ok(launch)
         }
         "typesense" => launch(
             "typesense-server",
-            vec!["--data-dir".into(), data_s, "--api-port".into(), port_s, "--api-key".into(), "lair".into(), "--listen-address".into(), "127.0.0.1".into()],
+            vec![
+                "--data-dir".into(),
+                data_s,
+                "--api-port".into(),
+                port_s,
+                "--api-key".into(),
+                "lair".into(),
+                "--listen-address".into(),
+                "127.0.0.1".into(),
+            ],
         ),
         "rustfs" => launch(
             "rustfs",
-            vec![data_s, "--address".into(), format!("127.0.0.1:{port}"), "--console-address".into(), format!("127.0.0.1:{}", port + 1)],
+            vec![
+                data_s,
+                "--address".into(),
+                format!("127.0.0.1:{port}"),
+                "--console-address".into(),
+                format!("127.0.0.1:{}", port + 1),
+            ],
         ),
         "postgres" => {
             if empty_dir(&data) {
                 let initdb = find_binary(install_dir, "initdb")
                     .ok_or_else(|| "initdb not found in the postgres package".to_string())?;
-                run(&initdb, &["-D", data_s.as_str(), "-U", "postgres", "--auth=trust", "--encoding=UTF8"]).await?;
+                run(
+                    &initdb,
+                    &[
+                        "-D",
+                        data_s.as_str(),
+                        "-U",
+                        "postgres",
+                        "--auth=trust",
+                        "--encoding=UTF8",
+                    ],
+                )
+                .await?;
             }
             launch(
                 "postgres",
-                vec!["-D".into(), data_s, "-p".into(), port_s, "-k".into(), run_s, "-h".into(), "127.0.0.1".into()],
+                vec![
+                    "-D".into(),
+                    data_s,
+                    "-p".into(),
+                    port_s,
+                    "-k".into(),
+                    run_s,
+                    "-h".into(),
+                    "127.0.0.1".into(),
+                ],
             )
         }
         "mysql" => {
             if empty_dir(&data) {
                 let mysqld = find_binary(install_dir, "mysqld")
                     .ok_or_else(|| "mysqld not found in the mysql package".to_string())?;
-                run(&mysqld, &["--no-defaults", "--initialize-insecure", basedir.as_str(), datadir.as_str()]).await?;
+                run(
+                    &mysqld,
+                    &[
+                        "--no-defaults",
+                        "--initialize-insecure",
+                        basedir.as_str(),
+                        datadir.as_str(),
+                    ],
+                )
+                .await?;
             }
             launch(
                 "mysqld",
-                vec!["--no-defaults".into(), basedir.clone(), datadir.clone(), "--port".into(), port_s, "--bind-address=127.0.0.1".into(), format!("--socket={run_s}/mysql.sock"), "--mysqlx=OFF".into()],
+                vec![
+                    "--no-defaults".into(),
+                    basedir.clone(),
+                    datadir.clone(),
+                    "--port".into(),
+                    port_s,
+                    "--bind-address=127.0.0.1".into(),
+                    format!("--socket={run_s}/mysql.sock"),
+                    "--mysqlx=OFF".into(),
+                ],
             )
         }
         "mariadb" => {
             if empty_dir(&data) {
                 let installer = find_binary(install_dir, "mariadb-install-db")
                     .or_else(|| find_binary(install_dir, "mysql_install_db"))
-                    .ok_or_else(|| "mariadb-install-db not found in the mariadb package".to_string())?;
-                run(&installer, &[basedir.as_str(), datadir.as_str(), "--auth-root-authentication-method=normal"]).await?;
+                    .ok_or_else(|| {
+                        "mariadb-install-db not found in the mariadb package".to_string()
+                    })?;
+                run(
+                    &installer,
+                    &[
+                        basedir.as_str(),
+                        datadir.as_str(),
+                        "--auth-root-authentication-method=normal",
+                    ],
+                )
+                .await?;
             }
             launch(
                 "mariadbd",
-                vec![basedir, datadir, "--port".into(), port_s, "--bind-address=127.0.0.1".into(), format!("--socket={run_s}/mariadb.sock")],
+                vec![
+                    basedir,
+                    datadir,
+                    "--port".into(),
+                    port_s,
+                    "--bind-address=127.0.0.1".into(),
+                    format!("--socket={run_s}/mariadb.sock"),
+                ],
             )
         }
         other => Err(format!("{other} cannot be started yet")),
@@ -614,7 +711,10 @@ mod tests {
         fs::write(pkg.join("lib/vector.so"), "x").unwrap();
 
         link_extension(&pg, &pkg).expect("link");
-        assert!(pg.join("share/postgresql/extension/vector.control").exists());
+        assert!(
+            pg.join("share/postgresql/extension/vector.control")
+                .exists()
+        );
         assert!(pg.join("lib/postgresql/vector.so").exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -643,7 +743,7 @@ mod tests {
     fn installs_and_runs_valkey() {
         use crate::binaries::{
             install,
-            manifest::{platform, Channel, Source},
+            manifest::{Channel, Source, platform},
         };
 
         let root = std::env::temp_dir().join("lair-valkey-run-test");
@@ -681,7 +781,9 @@ mod tests {
             assert!(supervisor.running("valkey"));
             assert!(supervisor.reap().is_empty(), "valkey exited early");
             assert!(
-                tokio::net::TcpStream::connect("127.0.0.1:16379").await.is_ok(),
+                tokio::net::TcpStream::connect("127.0.0.1:16379")
+                    .await
+                    .is_ok(),
                 "valkey is not listening"
             );
 

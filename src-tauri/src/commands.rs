@@ -1,16 +1,15 @@
-use std::{fs, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
+    AppState,
     binaries::{
-        config,
-        install,
-        manifest::{compare_versions, platform, Channel},
-        Error,
+        Error, composer, config, install, shims,
+        manifest::{Channel, compare_versions, platform},
     },
-    debugger, dumps, logs, mail, services, sites, AppState,
+    certs, database, debugger, dumps, logs, mail, server, services, settings, sites,
 };
 const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -166,7 +165,35 @@ pub async fn runtime_uninstall(
         .unwrap_or(false);
 
     if is_default {
-        let _ = fs::remove_file(default_file);
+        // Promote the newest version left, or clear the default when none is.
+        let mut remaining: Vec<String> = fs::read_dir(&root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_type()
+                            .map(|kind| kind.is_dir())
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        remaining.sort_by(|a, b| compare_versions(b, a));
+
+        match remaining.first() {
+            Some(next) => fs::write(&default_file, format!("{next}\n"))
+                .map_err(|error| error.to_string())?,
+            None => {
+                let _ = fs::remove_file(&default_file);
+            }
+        }
+    }
+
+    // The terminal shims follow the default.
+    if let Err(error) = shims::refresh(&state.data_dir) {
+        log::warn!("could not refresh the shims: {error}");
     }
 
     Ok(())
@@ -186,7 +213,13 @@ pub async fn runtime_set_default(
     }
 
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    fs::write(root.join("default"), format!("{version}\n")).map_err(|error| error.to_string())
+    fs::write(root.join("default"), format!("{version}\n")).map_err(|error| error.to_string())?;
+
+    if let Err(error) = shims::refresh(&state.data_dir) {
+        log::warn!("could not refresh the shims: {error}");
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -258,9 +291,374 @@ fn installed_default(data_dir: &std::path::Path, kind: &str) -> String {
         .unwrap_or_default()
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStep {
+    pub id: String,
+    pub label: String,
+    /// Required steps decide whether the setup counts as done.
+    pub required: bool,
+    pub ok: bool,
+    pub message: String,
+}
+
+impl SetupStep {
+    fn new(id: &str, label: &str, required: bool, result: Result<String, String>) -> Self {
+        match result {
+            Ok(message) => Self {
+                id: id.to_string(),
+                label: label.to_string(),
+                required,
+                ok: true,
+                message,
+            },
+            Err(message) => Self {
+                id: id.to_string(),
+                label: label.to_string(),
+                required,
+                ok: false,
+                message,
+            },
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupReport {
+    pub ok: bool,
+    pub steps: Vec<SetupStep>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupProgress {
+    pub step: u32,
+    pub total: u32,
+    /// 0 to 1 over the whole setup, not one step.
+    pub fraction: f64,
+}
+
+fn emit_setup(app: &AppHandle, step: u32, total: u32, inner: f64) {
+    let fraction = ((step as f64 + inner.clamp(0.0, 1.0)) / total.max(1) as f64).clamp(0.0, 1.0);
+    let _ = app.emit(
+        "setup://progress",
+        SetupProgress {
+            step,
+            total,
+            fraction,
+        },
+    );
+}
+
+/// Installs the newest runtime of a kind from the channel's manifest, marks it
+/// default when nothing valid is, and reports the version. `step` is its place
+/// in the whole setup, for the single progress bar.
+async fn setup_runtime(
+    app: &AppHandle,
+    state: &AppState,
+    kind: &str,
+    channel: Channel,
+    step: u32,
+    total: u32,
+) -> Result<String, String> {
+    let package = package(kind)?;
+    let platform = current_platform()?;
+
+    let (version, entry) = {
+        let mut catalog = state.catalog.lock().await;
+        let manifest = catalog
+            .manifest(channel, MAX_AGE)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        manifest
+            .versions(package, platform)
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("{package} has no published builds for {platform}"))?
+    };
+
+    let target = state.data_dir.join("runtimes").join(kind).join(&version);
+
+    if !target.exists() {
+        let client = reqwest::Client::builder()
+            .timeout(DOWNLOAD_TIMEOUT)
+            .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let event_kind = kind.to_string();
+        let event_version = version.clone();
+
+        install::install(&client, &entry, &target, move |downloaded, total_bytes| {
+            let _ = app.emit(
+                "runtime://progress",
+                RuntimeProgress {
+                    kind: event_kind.clone(),
+                    version: event_version.clone(),
+                    downloaded,
+                    total: total_bytes,
+                },
+            );
+            let inner = if total_bytes > 0 {
+                downloaded as f64 / total_bytes as f64
+            } else {
+                0.0
+            };
+            emit_setup(app, step, total, inner);
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+
+    let current = installed_default(&state.data_dir, kind);
+    let current_installed = !current.is_empty()
+        && state
+            .data_dir
+            .join("runtimes")
+            .join(kind)
+            .join(&current)
+            .exists();
+
+    let current = if current_installed {
+        current
+    } else {
+        fs::write(
+            state.data_dir.join("runtimes").join(kind).join("default"),
+            format!("{version}\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        version.clone()
+    };
+
+    // The PHP shim exports PHPRC: make sure the ini it points at exists.
+    if kind == "php" || kind == "frankenphp" {
+        if let Err(error) = config::read(&state.data_dir, kind, &current) {
+            log::warn!("could not write the default php.ini for {kind} {current}: {error}");
+        }
+    }
+
+    Ok(version)
+}
+
+/// `composer global require laravel/installer`, run with Lair's PHP and a
+/// COMPOSER_HOME inside Lair's data directory.
+async fn install_laravel_installer(state: &AppState) -> Result<String, String> {
+    let php_version = installed_default(&state.data_dir, "php");
+
+    if php_version.is_empty() {
+        return Err("install PHP first".to_string());
+    }
+
+    let php = shims::runtime_binary(&state.data_dir, "php", &php_version, "php")
+        .ok_or_else(|| "the PHP binary was not found".to_string())?;
+    let phar = composer::phar(&state.data_dir);
+
+    if !phar.exists() {
+        return Err("Composer is not downloaded".to_string());
+    }
+
+    let home = composer::home(&state.data_dir);
+    fs::create_dir_all(&home).map_err(|error| error.to_string())?;
+
+    let mut command = tokio::process::Command::new(&php);
+    command
+        .arg(&phar)
+        .args(["global", "require", "laravel/installer"])
+        .env("COMPOSER_HOME", &home)
+        .env("COMPOSER_NO_INTERACTION", "1")
+        .stdin(Stdio::null());
+
+    if let Ok(ini) = config::path(&state.data_dir, "php", &php_version) {
+        command.env("PHPRC", ini);
+    }
+
+    let output = command
+        .output()
+        .await
+        .map_err(|error| format!("{}: {error}", php.display()))?;
+
+    if !output.status.success() {
+        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        let tail: Vec<&str> = text.trim().lines().rev().take(8).collect();
+        return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+
+    Ok(format!(
+        "the laravel command is ready ({})",
+        home.join("vendor").join("bin").join("laravel").display()
+    ))
+}
+
+/// The welcome screen's "Set Up Lair": installs the default runtimes, Composer,
+/// the Laravel installer and the terminal shims, reporting each step.
+#[tauri::command]
+pub async fn runtime_setup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+) -> Result<SetupReport, String> {
+    let channel = Channel::parse(&channel).map_err(|error| error.to_string())?;
+    let domain = state.settings.lock().await.domain.clone();
+
+    // Every project lives under ~/Lair; the Laravel installer creates them there.
+    let projects = sites::projects_dir()?;
+    std::fs::create_dir_all(&projects).map_err(|error| {
+        format!("could not create {}: {error}", projects.display())
+    })?;
+
+    const TOTAL: u32 = 7;
+    let mut step = 0;
+    let mut steps = Vec::new();
+
+    for (kind, label) in [("php", "PHP"), ("node", "Node.js")] {
+        emit_setup(&app, step, TOTAL, 0.0);
+        let result = setup_runtime(&app, &state, kind, channel, step, TOTAL)
+            .await
+            .map(|version| format!("{label} {version} is ready"));
+        step += 1;
+        steps.push(SetupStep::new(kind, label, true, result));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| error.to_string())?;
+    emit_setup(&app, step, TOTAL, 0.0);
+    let composer_app = app.clone();
+    let composer_step = composer::ensure(&client, &state.data_dir, move |downloaded, total| {
+        let _ = composer_app.emit(
+            "runtime://progress",
+            RuntimeProgress {
+                kind: "composer".to_string(),
+                version: String::new(),
+                downloaded,
+                total,
+            },
+        );
+        let inner = if total > 0 {
+            downloaded as f64 / total as f64
+        } else {
+            0.0
+        };
+        emit_setup(&composer_app, step, TOTAL, inner);
+    })
+    .await
+    .map(|path| format!("Composer is ready ({})", path.display()))
+    .map_err(|error| error.to_string());
+
+    step += 1;
+    steps.push(SetupStep::new("composer", "Composer", true, composer_step));
+
+    emit_setup(&app, step, TOTAL, 0.0);
+    let laravel = install_laravel_installer(&state).await;
+    step += 1;
+    steps.push(SetupStep::new("laravel", "Laravel installer", false, laravel));
+
+    emit_setup(&app, step, TOTAL, 0.0);
+    let shims = shims::refresh(&state.data_dir).map(|()| {
+        "php, composer, node, npm, npx, frankenphp and laravel are in your terminal".to_string()
+    });
+    step += 1;
+    steps.push(SetupStep::new("shims", "Terminal shims", true, shims));
+
+    // The local authority plus trusting it: one administrator prompt, like
+    // Flock's setup. Optional: without it everything else still works.
+    emit_setup(&app, step, TOTAL, 0.0);
+    let certificates = match certs::ensure_ca(&state.data_dir, &domain) {
+        Err(error) => Err(error),
+        Ok(_) => {
+            let data_dir = state.data_dir.clone();
+            tokio::task::spawn_blocking(move || certs::trust(&data_dir))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        }
+    };
+    steps.push(SetupStep::new(
+        "certificates",
+        "HTTPS certificate",
+        false,
+        certificates,
+    ));
+
+    // Register ~/Lair's projects and serve them, so the setup leaves Lair
+    // usable without a second manual start in Sites.
+    emit_setup(&app, step, TOTAL, 0.0);
+    let server_step = async {
+        let root = sites::projects_dir()?;
+        let php = installed_default(&state.data_dir, "php");
+        let node = installed_default(&state.data_dir, "node");
+
+        {
+            let mut list = state.sites.lock().await;
+            sites::sync(&state.data_dir, &mut list, &root, &php, &node);
+        }
+
+        if state.sites.lock().await.is_empty() {
+            return Ok::<String, String>(
+                "no sites yet: the server starts when you add one".to_string(),
+            );
+        }
+
+        let status = start_server(&app, &state).await?;
+        Ok(format!(
+            "serving {} site(s) on ports {} and {}",
+            status.sites, status.http_port, status.https_port
+        ))
+    }
+    .await;
+    step += 1;
+    steps.push(SetupStep::new("server", "Web server", true, server_step));
+
+    emit_setup(&app, TOTAL, TOTAL, 0.0);
+
+    let ok = steps
+        .iter()
+        .filter(|step| step.required)
+        .all(|step| step.ok);
+
+    Ok(SetupReport { ok, steps })
+}
+
+#[tauri::command]
+pub fn certificate_status(state: State<'_, AppState>) -> Result<certs::Status, String> {
+    certs::status(&state.data_dir)
+}
+
+/// Trusts Lair's authority in the system store, asking for the administrator
+/// password through polkit on Linux.
+#[tauri::command]
+pub async fn certificate_trust(state: State<'_, AppState>) -> Result<String, String> {
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || certs::trust(&data_dir))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn sites_list(state: State<'_, AppState>) -> Result<Vec<sites::Site>, String> {
     Ok(state.sites.lock().await.clone())
+}
+
+/// Adds every project under ~/Lair that isn't a site yet, and returns the
+/// new ones.
+#[tauri::command]
+pub async fn sites_sync(state: State<'_, AppState>) -> Result<Vec<sites::Site>, String> {
+    let root = sites::projects_dir()?;
+    let mut list = state.sites.lock().await;
+    let php = installed_default(&state.data_dir, "php");
+    let node = installed_default(&state.data_dir, "node");
+
+    Ok(sites::sync(
+        &state.data_dir,
+        &mut list,
+        &root,
+        &php,
+        &node,
+    ))
 }
 
 #[tauri::command]
@@ -308,6 +706,8 @@ pub async fn site_add(state: State<'_, AppState>, path: String) -> Result<sites:
         laravel_boost: false,
         worktrees: Vec::new(),
         proxies: Vec::new(),
+        https: true,
+        http: true,
     };
 
     let mut list = state.sites.lock().await;
@@ -318,6 +718,13 @@ pub async fn site_add(state: State<'_, AppState>, path: String) -> Result<sites:
 
     list.push(site.clone());
     sites::save(&state.data_dir, &list)?;
+    drop(list);
+
+    // The site's HTTPS certificate, ready for when the daemon serves it.
+    if let Err(error) = certs::site_cert(&state.data_dir, &site.address) {
+        log::warn!("could not issue the certificate for {}: {error}", site.address);
+    }
+
     Ok(site)
 }
 
@@ -426,7 +833,11 @@ pub async fn services_list(
                 category: kind.category.to_string(),
                 description: kind.description.to_string(),
                 port,
-                version: if installed { entry.version } else { String::new() },
+                version: if installed {
+                    entry.version
+                } else {
+                    String::new()
+                },
                 latest_version: latest,
                 versions,
                 status: status.to_string(),
@@ -791,6 +1202,11 @@ pub async fn dump_append(
     state: State<'_, AppState>,
     entry: dumps::Entry,
 ) -> Result<dumps::Entry, String> {
+    // The capture switch (top bar) decides whether the agent's events are kept.
+    if !state.settings.lock().await.capture_dumps {
+        return Ok(entry);
+    }
+
     dumps::append(&state.data_dir, entry)
 }
 
@@ -946,4 +1362,380 @@ pub async fn app_versions(state: State<'_, AppState>) -> Result<AppVersions, Str
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         data_dir: state.data_dir.display().to_string(),
     })
+}
+
+/// Sizes the main window for the current screen: the welcome screen is a
+/// small fixed dialog, the Lair window a large resizable one.
+#[tauri::command]
+pub async fn window_resize(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    resizable: bool,
+) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "the main window is not available".to_string())?;
+
+    window
+        .set_resizable(resizable)
+        .map_err(|error| error.to_string())?;
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|error| error.to_string())?;
+    window.center().map_err(|error| error.to_string())
+}
+
+/// Restores the Lair window after the welcome screen: its size from
+/// tauri.conf.json (captured at startup), resizable and centered.
+#[tauri::command]
+pub async fn window_main(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "the main window is not available".to_string())?;
+    let size = *state
+        .window_size
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    window
+        .set_resizable(true)
+        .map_err(|error| error.to_string())?;
+
+    if let Some((width, height)) = size {
+        window
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(|error| error.to_string())?;
+    }
+
+    window.center().map_err(|error| error.to_string())
+}
+
+fn emit_uninstall(app: &AppHandle, step: u32, fraction: f64) {
+    let fraction = ((step as f64 + fraction.clamp(0.0, 1.0)) / 4.0).clamp(0.0, 1.0);
+    let _ = app.emit(
+        "uninstall://progress",
+        SetupProgress {
+            step,
+            total: 4,
+            fraction,
+        },
+    );
+}
+
+/// The About panel's uninstall: removes everything the setup configured
+/// (runtimes, Composer and its global packages, shims and PATH, the login
+/// item, the trusted certificate and the data folder) and restarts into the
+/// welcome screen.
+#[tauri::command]
+pub async fn app_uninstall(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    emit_uninstall(&app, 0, 0.0);
+
+    // Stop what keeps files open in the data folder.
+    if let Some(mut running) = state.server.lock().await.take() {
+        running.kill_now();
+    }
+
+    if let Some(server) = state.mail.lock().await.take() {
+        server.task.abort();
+    }
+
+    shims::remove(&state.data_dir)?;
+    emit_uninstall(&app, 1, 0.0);
+
+    if let Err(error) = crate::autostart::set(false) {
+        log::warn!("could not remove the login item: {error}");
+    }
+    emit_uninstall(&app, 2, 0.0);
+
+    // A declined password leaves the certificate trusted, but the rest goes on.
+    let certs_dir = state.data_dir.clone();
+    let untrusted = tokio::task::spawn_blocking(move || certs::untrust(&certs_dir))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+
+    if let Err(error) = untrusted {
+        log::warn!("could not untrust the certificate: {error}");
+    }
+    emit_uninstall(&app, 3, 0.0);
+
+    fs::remove_dir_all(&state.data_dir).map_err(|error| error.to_string())?;
+    emit_uninstall(&app, 4, 0.0);
+
+    // This process still holds the old state in memory. Reset it and let the
+    // webview reload: a restart would race with the single-instance guard
+    // (the new process sees this one and exits, leaving no window).
+    *state.settings.lock().await = settings::Settings::default();
+    *state.sites.lock().await = Vec::new();
+    *state.services.lock().await = services::Registry::new();
+    *state.debugger.lock().await = debugger::DebuggerState::default();
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+pub fn app_restart(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+pub async fn settings_get(state: State<'_, AppState>) -> Result<settings::Settings, String> {
+    let mut current = state.settings.lock().await.clone();
+    current.data_dir = state.data_dir.display().to_string();
+    Ok(current)
+}
+
+#[tauri::command]
+pub async fn settings_save(
+    state: State<'_, AppState>,
+    next: settings::Settings,
+) -> Result<settings::Settings, String> {
+    let mut saved = next;
+    saved.data_dir = state.data_dir.display().to_string();
+    settings::save(&state.data_dir, &saved)?;
+    *state.settings.lock().await = saved.clone();
+
+    // The login switch is applied, not only stored.
+    if let Err(error) = crate::autostart::set(saved.open_at_login) {
+        log::warn!("could not change the login item: {error}");
+    }
+
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn server_status(state: State<'_, AppState>) -> Result<server::ServerStatus, String> {
+    let mut slot = state.server.lock().await;
+
+    if let Some(running) = slot.as_mut() {
+        if running.alive() {
+            return Ok(server::ServerStatus {
+                running: true,
+                http_port: running.ports.http,
+                https_port: running.ports.https,
+                sites: running.sites,
+            });
+        }
+
+        if let Some(stale) = slot.take() {
+            stale.stop().await;
+        }
+    }
+
+    Ok(server::ServerStatus {
+        running: false,
+        http_port: 80,
+        https_port: 443,
+        sites: 0,
+    })
+}
+
+/// Serves every registered site: PHP-FPM per version, Caddy from the
+/// FrankenPHP package (installed on demand), the local DNS and the trusted
+/// certificate. One administrator prompt the first time.
+async fn start_server(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<server::ServerStatus, String> {
+    {
+        let mut slot = state.server.lock().await;
+
+        if let Some(running) = slot.as_mut() {
+            if running.alive() {
+                return Ok(server::ServerStatus {
+                    running: true,
+                    http_port: running.ports.http,
+                    https_port: running.ports.https,
+                    sites: running.sites,
+                });
+            }
+
+            if let Some(stale) = slot.take() {
+                stale.stop().await;
+            }
+        }
+    }
+
+    // FrankenPHP is the Caddy front: install it on demand.
+    let mut franken = shims::default_version(&state.data_dir, "frankenphp");
+
+    if franken.is_none() {
+        let channel = Channel::parse(&state.settings.lock().await.update_channel)
+            .map_err(|error| error.to_string())?;
+        setup_runtime(app, state, "frankenphp", channel, 0, 1).await?;
+        franken = shims::default_version(&state.data_dir, "frankenphp");
+    }
+
+    let frankenphp = franken
+        .and_then(|version| {
+            shims::runtime_binary(&state.data_dir, "frankenphp", &version, "frankenphp")
+        })
+        .ok_or_else(|| "the FrankenPHP binary was not found".to_string())?;
+
+    let domain = state.settings.lock().await.domain.clone();
+    let tld = domain.trim_start_matches('.').to_string();
+    let sites = state.sites.lock().await.clone();
+
+    if sites.is_empty() {
+        return Err("there are no sites to serve yet".to_string());
+    }
+
+    let default_php = installed_default(&state.data_dir, "php");
+    let mut routes = Vec::new();
+    let mut fpm = std::collections::BTreeMap::new();
+
+    for site in &sites {
+        let version = if !site.php_version.is_empty()
+            && state
+                .data_dir
+                .join("runtimes")
+                .join("php")
+                .join(&site.php_version)
+                .exists()
+        {
+            site.php_version.clone()
+        } else {
+            default_php.clone()
+        };
+
+        if version.is_empty() {
+            return Err("PHP is not installed: configure it first".to_string());
+        }
+
+        let fpm_binary = shims::runtime_binary(&state.data_dir, "php", &version, "php-fpm")
+            .ok_or_else(|| format!("php-fpm {version} was not found"))?;
+        fpm.insert(version.clone(), fpm_binary);
+
+        let root = if site.document_root == "." || site.document_root.is_empty() {
+            std::path::PathBuf::from(&site.path)
+        } else {
+            std::path::Path::new(&site.path).join(&site.document_root)
+        };
+        let (cert, key) = certs::site_cert(&state.data_dir, &site.address)?;
+
+        routes.push(server::Route {
+            address: site.address.clone(),
+            root,
+            php_version: version,
+            cert,
+            key,
+            https: site.https,
+            http: site.http,
+        });
+    }
+
+    let ports = server::Ports {
+        http: 80,
+        https: 443,
+    };
+    let running = server::start(server::Start {
+        data_dir: &state.data_dir,
+        routes: &routes,
+        frankenphp: &frankenphp,
+        fpm: &fpm,
+        tld: &tld,
+        ports,
+        privileged: true,
+    })
+    .await?;
+
+    let status = server::ServerStatus {
+        running: true,
+        http_port: running.ports.http,
+        https_port: running.ports.https,
+        sites: running.sites,
+    };
+    *state.server.lock().await = Some(running);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn server_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<server::ServerStatus, String> {
+    start_server(&app, &state).await
+}
+
+#[tauri::command]
+pub async fn server_stop(state: State<'_, AppState>) -> Result<server::ServerStatus, String> {
+    if let Some(running) = state.server.lock().await.take() {
+        running.stop().await;
+    }
+
+    Ok(server::ServerStatus {
+        running: false,
+        http_port: 80,
+        https_port: 443,
+        sites: 0,
+    })
+}
+
+#[tauri::command]
+pub async fn databases_connections(
+    state: State<'_, AppState>,
+) -> Result<Vec<database::Connection>, String> {
+    let running = {
+        let mut procs = state.procs.lock().await;
+        let _ = procs.reap();
+        procs.running_ids()
+    };
+    let registry = state.services.lock().await.clone();
+    Ok(database::connections(&registry, &state.data_dir, &running))
+}
+
+#[tauri::command]
+pub async fn databases_list(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<database::DatabaseInfo>, String> {
+    let registry = state.services.lock().await.clone();
+    database::list(&registry, &state.data_dir, &id).await
+}
+
+#[tauri::command]
+pub async fn database_create(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    let registry = state.services.lock().await.clone();
+    database::create(&registry, &state.data_dir, &id, &name).await
+}
+
+#[tauri::command]
+pub async fn database_drop(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    let registry = state.services.lock().await.clone();
+    database::drop(&registry, &state.data_dir, &id, &name).await
+}
+
+#[tauri::command]
+pub async fn database_query(
+    state: State<'_, AppState>,
+    id: String,
+    database: String,
+    sql: String,
+) -> Result<database::QueryResult, String> {
+    let registry = state.services.lock().await.clone();
+    database::query(&registry, &state.data_dir, &id, &database, &sql).await
+}
+
+#[tauri::command]
+pub async fn database_tables(
+    state: State<'_, AppState>,
+    id: String,
+    database: String,
+) -> Result<Vec<database::Table>, String> {
+    let registry = state.services.lock().await.clone();
+    database::tables(&registry, &state.data_dir, &id, &database).await
 }

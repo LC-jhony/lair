@@ -2,8 +2,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU32, Ordering},
         Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
     },
 };
 
@@ -168,7 +168,11 @@ pub struct DebugSpace {
 
 impl DebugSpace {
     pub fn listening(&self) -> Option<String> {
-        self.listener.lock().ok()?.as_ref().map(|(addr, _)| addr.clone())
+        self.listener
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|(addr, _)| addr.clone())
     }
 
     pub fn stop_listening(&self) {

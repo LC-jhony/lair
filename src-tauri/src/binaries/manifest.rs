@@ -1,20 +1,13 @@
-use std::{
-    cmp::Ordering,
-    collections::HashMap,
-    fs,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{cmp::Ordering, collections::HashMap, fs, path::PathBuf, time::Duration};
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use super::Error;
 
-pub const MANIFEST_BASE: &str =
-    "https://github.com/LC-jhony/binaries/releases/download/manifest/";
+pub const MANIFEST_BASE: &str = "https://github.com/LC-jhony/binaries/releases/download/manifest/";
 pub const PUBLIC_KEY_B64: &str = "mLjQmjX4gYggbuFzwW235adZ4VW5Q4w7iDOGJ8zi6u4=";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

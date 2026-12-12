@@ -197,9 +197,8 @@ fn validate_size(value: &str) -> Result<(), Error> {
 
 fn validate_seconds(value: &str) -> Result<(), Error> {
     let value = value.trim();
-    let valid = !value.is_empty()
-        && !value.contains(['\n', '\r', ';'])
-        && value.parse::<u32>().is_ok();
+    let valid =
+        !value.is_empty() && !value.contains(['\n', '\r', ';']) && value.parse::<u32>().is_ok();
 
     if valid {
         Ok(())
@@ -236,7 +235,10 @@ mod tests {
     fn rewrites_the_last_occurrence_and_keeps_comments() {
         let text = "; my ini\nmemory_limit = 64M\nfoo = bar\nmemory_limit = 128M\n";
         let out = set_value(text, "memory_limit", "512M");
-        assert_eq!(out, "; my ini\nmemory_limit = 64M\nfoo = bar\nmemory_limit = 512M\n");
+        assert_eq!(
+            out,
+            "; my ini\nmemory_limit = 64M\nfoo = bar\nmemory_limit = 512M\n"
+        );
     }
 
     #[test]
@@ -254,8 +256,7 @@ mod tests {
         assert_eq!(first.upload_max_filesize, "64M");
         assert_eq!(first.post_max_size, "64M");
 
-        let written =
-            write(&data, "php", "8.5.13", "1G", "120", "128M", "16M").expect("write");
+        let written = write(&data, "php", "8.5.13", "1G", "120", "128M", "16M").expect("write");
         assert_eq!(written.memory_limit, "1G");
         assert_eq!(written.max_execution_time, "120");
         assert_eq!(written.upload_max_filesize, "128M");
@@ -277,7 +278,10 @@ mod tests {
         assert_eq!(raised.post_max_size, "8M", "raised to the upload size");
 
         let explicit = write(&data, "php", "8.4.28", "512M", "60", "2M", "256M").expect("write");
-        assert_eq!(explicit.post_max_size, "256M", "an explicit larger value is kept");
+        assert_eq!(
+            explicit.post_max_size, "256M",
+            "an explicit larger value is kept"
+        );
         let _ = fs::remove_dir_all(&data);
     }
 

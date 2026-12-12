@@ -1,7 +1,9 @@
 pub mod catalog;
+pub mod composer;
 pub mod config;
 pub mod install;
 pub mod manifest;
+pub mod shims;
 
 use chrono::{DateTime, Utc};
 
@@ -41,6 +43,8 @@ pub enum Error {
     Checksum(String),
     #[error("the package has no installable build: {0}")]
     Yanked(String),
+    #[error("the downloaded file is not a Composer phar: {0}")]
+    Phar(String),
     #[error("the target directory already exists: {0}")]
     TargetExists(String),
     #[error("archive error: {0}")]

@@ -3,8 +3,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::{
-    manifest::{Channel, Manifest, Source},
     Error,
+    manifest::{Channel, Manifest, Source},
 };
 
 /// Keeps the manifest of the selected channel fresh in memory and on disk.

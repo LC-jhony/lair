@@ -143,9 +143,11 @@ export function WelcomeScreen({
   const savedTheme = useRef(theme)
 
   useEffect(() => {
+    const saved = savedTheme.current
+
     setTheme("system")
 
-    return () => setTheme(savedTheme.current)
+    return () => setTheme(saved)
   }, [setTheme])
 
   const language = LANGUAGES.some((item) => item.value === config.language)

@@ -39,14 +39,19 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  overlayInteractive = true,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  /** While the sheet is closing the overlay must not intercept clicks. */
+  overlayInteractive?: boolean
 }) {
   return (
     <SheetPortal>
-      <SheetOverlay />
+      <SheetOverlay
+        className={overlayInteractive ? undefined : "pointer-events-none"}
+      />
       <SheetPrimitive.Popup
         data-slot="sheet-content"
         data-side={side}

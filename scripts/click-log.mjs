@@ -89,7 +89,7 @@ const INJECT = String.raw`
       record("PANEL CHANGED: " + lastHeading + " -> " + next + " | hash=" + location.hash)
       lastHeading = next
     }
-  }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  }).observe(document.documentElement, { subtree: true, childList: true, characterData: true })
 
   document.addEventListener(
     "click",

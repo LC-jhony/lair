@@ -168,6 +168,29 @@ body {
     @apply select-none;
   }
 
+  /* Anything clickable reads as clickable: pointer on hover, not-allowed when
+     it cannot be pressed. */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([data-disabled]),
+  [role="menuitemcheckbox"]:not([data-disabled]),
+  [role="menuitemradio"]:not([data-disabled]),
+  [role="tab"]:not(:disabled),
+  [role="option"]:not([data-disabled]),
+  [role="switch"]:not(:disabled),
+  [role="checkbox"]:not(:disabled),
+  a[href],
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"],
+  [data-disabled] {
+    cursor: not-allowed;
+  }
+
   /* Keep editing and code surfaces selectable so inputs and diagnostics still work normally. */
   input,
   textarea,

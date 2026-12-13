@@ -2,7 +2,6 @@ import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
   FolderOpenIcon,
-  RefreshCwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -23,6 +22,7 @@ import {
   SettingsSelect,
   StatusDot,
 } from "../components/settings-primitives"
+import { UpdateButton } from "../components/update-button"
 
 import { LANGUAGES, useT } from "@/lib/i18n"
 
@@ -169,22 +169,7 @@ export function GeneralPanel() {
       <SettingsSection
         title={t("general.section.updates")}
         description={t("general.installed", { version: versions.lair })}
-        action={
-          <Button
-            variant="info"
-            size="sm"
-            onClick={() =>
-              toast.success(t("general.up_to_date"), {
-                description: t("general.up_to_date_desc", {
-                  channel: config.updateChannel,
-                }),
-              })
-            }
-          >
-            <RefreshCwIcon />
-            {t("general.check")}
-          </Button>
-        }
+        action={<UpdateButton />}
       >
         <FieldList>
           <FieldRow

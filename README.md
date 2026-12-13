@@ -194,6 +194,30 @@ git push origin v1.0.0
 The version lives in three places and must match: `package.json`,
 `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
 
+### In-app updates
+
+The app updates itself with `tauri-plugin-updater` (About → *Check for
+updates*, and General → Updates). The update feed is the `latest.json` that
+`tauri-action` uploads with every release, at:
+
+```
+https://github.com/LC-jhony/lair/releases/latest/download/latest.json
+```
+
+Two repository secrets are required for signed releases:
+
+- `TAURI_SIGNING_PRIVATE_KEY` - the private key (the file
+  `~/.tauri/lair-updater.key` on the machine that generated it),
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` - its password (empty if none).
+
+The matching public key lives in `src-tauri/tauri.conf.json`
+(`plugins.updater.pubkey`). Losing the private key means published updates can
+no longer be signed, so keep a backup. A local `bun tauri build` also needs the
+key in the environment because `createUpdaterArtifacts` is enabled.
+
+Draft releases are invisible to the updater: publish the draft before clients
+can see the update.
+
 Installing unsigned artifacts shows Gatekeeper (macOS) or SmartScreen
 (Windows) warnings; signing certificates are configured through the workflow's
 secrets.

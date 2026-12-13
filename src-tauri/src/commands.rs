@@ -661,6 +661,11 @@ pub async fn sites_sync(
     };
     tray::refresh(&app).await;
 
+    // New sites need routes in the running server.
+    if !added.is_empty() {
+        reload_server(&app, &state).await;
+    }
+
     Ok(added)
 }
 
@@ -733,6 +738,7 @@ pub async fn site_add(
     }
 
     tray::refresh(&app).await;
+    reload_server(&app, &state).await;
 
     Ok(site)
 }
@@ -754,6 +760,7 @@ pub async fn site_update(
         sites::save(&state.data_dir, &list)?;
     }
     tray::refresh(&app).await;
+    reload_server(&app, &state).await;
     Ok(site)
 }
 
@@ -769,6 +776,7 @@ pub async fn site_remove(
         sites::save(&state.data_dir, &list)?;
     }
     tray::refresh(&app).await;
+    reload_server(&app, &state).await;
     Ok(())
 }
 
@@ -1675,7 +1683,17 @@ pub async fn server_status(state: State<'_, AppState>) -> Result<server::ServerS
 /// Serves every registered site: PHP-FPM per version, Caddy from the
 /// FrankenPHP package (installed on demand), the local DNS and the trusted
 /// certificate. One administrator prompt the first time.
-async fn start_server(
+pub(crate) async fn start_server(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<server::ServerStatus, String> {
+    // One server operation at a time: two starts would bind 80/443 twice
+    // (SO_REUSEPORT) and leave an unreferenced set of processes behind.
+    let _guard = state.server_ops.lock().await;
+    start_server_locked(app, state).await
+}
+
+async fn start_server_locked(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<server::ServerStatus, String> {
@@ -1799,8 +1817,27 @@ pub async fn server_start(
     start_server(&app, &state).await
 }
 
+/// Rebuilds the web server after the site list changed: the running Caddy
+/// keeps the routes it started with. Best effort, serialized so two changes
+/// cannot start two servers.
+pub(crate) async fn reload_server(app: &AppHandle, state: &AppState) {
+    let _guard = state.server_ops.lock().await;
+    let running = state.server.lock().await.take();
+
+    if let Some(running) = running {
+        running.stop().await;
+    }
+
+    if let Err(error) = start_server_locked(app, state).await {
+        log::info!("server not started: {error}");
+    }
+}
+
 #[tauri::command]
 pub async fn server_stop(state: State<'_, AppState>) -> Result<server::ServerStatus, String> {
+    // Waits for any start in flight instead of racing it.
+    let _guard = state.server_ops.lock().await;
+
     if let Some(running) = state.server.lock().await.take() {
         running.stop().await;
     }

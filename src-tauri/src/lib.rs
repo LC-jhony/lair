@@ -34,6 +34,8 @@ pub struct AppState {
     pub window_size: std::sync::Mutex<Option<(f64, f64)>>,
     /// The running FPM/Caddy/DNS processes, while the server is on.
     pub server: tokio::sync::Mutex<Option<server::Running>>,
+    /// Serializes server (re)starts so two site changes cannot race.
+    pub server_ops: tokio::sync::Mutex<()>,
     pub log_dir: PathBuf,
     pub data_dir: PathBuf,
 }
@@ -198,6 +200,7 @@ pub fn run() {
                 settings: tokio::sync::Mutex::new(saved_settings),
                 window_size: std::sync::Mutex::new(window_size),
                 server: tokio::sync::Mutex::new(None),
+                server_ops: tokio::sync::Mutex::new(()),
                 log_dir: app.path().app_log_dir()?,
                 data_dir,
             });
@@ -212,6 +215,19 @@ pub fn run() {
                     if let Ok(server) = mail::start(&state.data_dir, mail::DEFAULT_PORT).await {
                         *running = Some(server);
                     }
+                }
+            });
+
+            // The web server is part of the app, not something to switch on:
+            // bring up FPM, Caddy and DNS as soon as Lair starts. Failures
+            // (no sites yet, runtimes missing) are retried whenever the site
+            // list changes.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+
+                if let Err(error) = commands::start_server(&handle, &state).await {
+                    log::info!("server not started: {error}");
                 }
             });
 

@@ -4,7 +4,6 @@ import {
   GlobeIcon,
   NetworkIcon,
   PlusIcon,
-  PowerIcon,
   RefreshCwIcon,
   ScanSearchIcon,
   Trash2Icon,
@@ -99,25 +98,10 @@ export function SitesPanel() {
         title={t("sites.title")}
         description={t("sites.desc")}
         actions={
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant={server.status?.running ? "warning" : "success"}
-              disabled={server.busy || manager.sites.length === 0}
-              onClick={() =>
-                void (server.status?.running ? server.stop() : server.start())
-              }
-            >
-              <PowerIcon />
-              {server.status?.running
-                ? t("server.stop")
-                : t("server.start")}
-            </Button>
-            <Button size="sm" variant="info" onClick={() => void manager.scan()}>
-              <RefreshCwIcon />
-              {t("sites.scan")}
-            </Button>
-          </div>
+          <Button size="sm" variant="info" onClick={() => void manager.scan()}>
+            <RefreshCwIcon />
+            {t("sites.scan")}
+          </Button>
         }
       />
 

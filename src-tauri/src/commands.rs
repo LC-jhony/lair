@@ -1433,41 +1433,129 @@ pub async fn window_main(app: AppHandle, state: State<'_, AppState>) -> Result<(
 }
 
 fn emit_uninstall(app: &AppHandle, step: u32, fraction: f64) {
-    let fraction = ((step as f64 + fraction.clamp(0.0, 1.0)) / 4.0).clamp(0.0, 1.0);
+    // Six stages: stop everything, shims, login item, certificate, data
+    // folder, system installation.
+    const TOTAL: u32 = 6;
+    let fraction = ((step as f64 + fraction.clamp(0.0, 1.0)) / TOTAL as f64).clamp(0.0, 1.0);
     let _ = app.emit(
         "uninstall://progress",
         SetupProgress {
             step,
-            total: 4,
+            total: TOTAL,
             fraction,
         },
     );
 }
 
+/// What the uninstall actually removed, so the UI can say it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallReport {
+    /// The system installation removed, when there was one ("lair (deb)").
+    pub system_removed: Option<String>,
+    /// Non-fatal problems (a declined password, a locked file).
+    pub warnings: Vec<String>,
+}
+
+/// Removes the Lair installed on the system: the package that owns this
+/// executable, or the AppImage file. Returns what was removed, if anything.
+fn remove_system_install() -> Result<Option<String>, String> {
+    // An AppImage is the installation: the file itself.
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let path = std::path::PathBuf::from(appimage);
+        fs::remove_file(&path)
+            .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+        return Ok(Some(format!("AppImage {}", path.display())));
+    }
+
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = exe.to_string_lossy().to_string();
+
+    // Debian/Ubuntu: which package owns the binary.
+    let deb = std::process::Command::new("dpkg").args(["-S", &exe]).output();
+    if let Ok(output) = deb {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(package) = text.split(':').next().map(str::trim).filter(|p| !p.is_empty()) {
+                let status = std::process::Command::new("pkexec")
+                    .args(["dpkg", "-r", package])
+                    .stdin(Stdio::null())
+                    .status()
+                    .map_err(|error| format!("pkexec: {error}"))?;
+                if !status.success() {
+                    return Err("the administrator step was cancelled".to_string());
+                }
+                return Ok(Some(format!("{package} (deb)")));
+            }
+        }
+    }
+
+    // Fedora/RHEL: rpm owns it.
+    let rpm = std::process::Command::new("rpm").args(["-qf", &exe]).output();
+    if let Ok(output) = rpm {
+        if output.status.success() {
+            let package = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !package.is_empty() {
+                let status = std::process::Command::new("pkexec")
+                    .args(["rpm", "-e", &package])
+                    .stdin(Stdio::null())
+                    .status()
+                    .map_err(|error| format!("pkexec: {error}"))?;
+                if !status.success() {
+                    return Err("the administrator step was cancelled".to_string());
+                }
+                return Ok(Some(format!("{package} (rpm)")));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
 /// The About panel's uninstall: removes everything the setup configured
-/// (runtimes, Composer and its global packages, shims and PATH, the login
-/// item, the trusted certificate and the data folder) and restarts into the
-/// welcome screen.
+/// (running services, runtimes, Composer and its global packages, shims and
+/// PATH, the login item, the trusted certificate, the data folder and, when
+/// asked, the system installation) and reports what it removed.
 #[tauri::command]
-pub async fn app_uninstall(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn app_uninstall(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    remove_system: bool,
+) -> Result<UninstallReport, String> {
+    let mut warnings = Vec::new();
     emit_uninstall(&app, 0, 0.0);
 
-    // Stop what keeps files open in the data folder.
+    // Stop what keeps files open in the data folder: the web server, the
+    // mail catcher and every managed service (databases, caches…).
     if let Some(mut running) = state.server.lock().await.take() {
         running.kill_now();
     }
+    emit_uninstall(&app, 0, 0.3);
 
     if let Some(server) = state.mail.lock().await.take() {
         server.task.abort();
     }
+    emit_uninstall(&app, 0, 0.6);
+
+    {
+        let mut procs = state.procs.lock().await;
+        for id in procs.running_ids() {
+            if let Err(error) = procs.stop(&id).await {
+                warnings.push(format!("could not stop {id}: {error}"));
+            }
+        }
+    }
+    emit_uninstall(&app, 0, 1.0);
 
     shims::remove(&state.data_dir)?;
-    emit_uninstall(&app, 1, 0.0);
+    emit_uninstall(&app, 1, 1.0);
 
     if let Err(error) = crate::autostart::set(false) {
         log::warn!("could not remove the login item: {error}");
+        warnings.push(format!("login item: {error}"));
     }
-    emit_uninstall(&app, 2, 0.0);
+    emit_uninstall(&app, 2, 1.0);
 
     // A declined password leaves the certificate trusted, but the rest goes on.
     let certs_dir = state.data_dir.clone();
@@ -1478,21 +1566,48 @@ pub async fn app_uninstall(app: AppHandle, state: State<'_, AppState>) -> Result
 
     if let Err(error) = untrusted {
         log::warn!("could not untrust the certificate: {error}");
+        warnings.push(format!("certificate: {error}"));
     }
-    emit_uninstall(&app, 3, 0.0);
+    emit_uninstall(&app, 3, 1.0);
 
-    fs::remove_dir_all(&state.data_dir).map_err(|error| error.to_string())?;
-    emit_uninstall(&app, 4, 0.0);
+    if state.data_dir.exists() {
+        fs::remove_dir_all(&state.data_dir).map_err(|error| error.to_string())?;
+    }
+    emit_uninstall(&app, 4, 1.0);
 
-    // This process still holds the old state in memory. Reset it and let the
-    // webview reload: a restart would race with the single-instance guard
-    // (the new process sees this one and exits, leaving no window).
+    // Last: removing the package deletes the binary this process runs from.
+    // The running process survives it; the UI quits afterwards.
+    let mut system_removed = None;
+
+    if remove_system {
+        emit_uninstall(&app, 5, 0.0);
+        match tokio::task::spawn_blocking(remove_system_install).await {
+            Ok(Ok(removed)) => {
+                if removed.is_none() {
+                    warnings.push("no system installation found".to_string());
+                }
+                system_removed = removed;
+            }
+            Ok(Err(error)) => {
+                log::warn!("could not remove the system installation: {error}");
+                warnings.push(format!("system installation: {error}"));
+            }
+            Err(error) => warnings.push(format!("system installation: {error}")),
+        }
+    }
+    emit_uninstall(&app, 6, 0.0);
+
+    // The process still holds the old state in memory. Reset it so a reload
+    // shows the welcome again when Lair was not removed from the system.
     *state.settings.lock().await = settings::Settings::default();
     *state.sites.lock().await = Vec::new();
     *state.services.lock().await = services::Registry::new();
     *state.debugger.lock().await = debugger::DebuggerState::default();
 
-    Ok(())
+    Ok(UninstallReport {
+        system_removed,
+        warnings,
+    })
 }
 
 #[tauri::command]

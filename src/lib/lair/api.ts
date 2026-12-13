@@ -49,8 +49,15 @@ export function restoreLairWindow() {
 }
 
 /** Removes Lair's configuration and restarts into the welcome screen. */
-export function uninstallLair() {
-  return invokeDaemon<void>("app_uninstall")
+export type UninstallReport = {
+  /** The system installation removed ("lair (deb)"), when there was one. */
+  systemRemoved: string | null
+  /** Non-fatal problems: a declined password, a locked file. */
+  warnings: string[]
+}
+
+export function uninstallLair(removeSystem: boolean) {
+  return invokeDaemon<UninstallReport>("app_uninstall", { removeSystem })
 }
 
 /** Opens a URL in the system browser (a new tab in the browser preview). */

@@ -5,6 +5,7 @@ import {
   type CSSProperties,
 } from "react"
 import { ChevronRightIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Separator } from "@/components/ui/separator"
 import {
@@ -131,7 +132,12 @@ export function LairSettings() {
           </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
+          <div
+            className={cn(
+              "mx-auto w-full px-4 py-6 md:px-8 md:py-8",
+              panel === "database" ? "max-w-none" : "max-w-5xl"
+            )}
+          >
             <PanelErrorBoundary resetKey={panel}>
               <Panel />
             </PanelErrorBoundary>

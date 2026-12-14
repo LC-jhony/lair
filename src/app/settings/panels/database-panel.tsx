@@ -504,11 +504,6 @@ export function DatabasePanel() {
                   {t("database.run")}
                 </Button>
               ) : null}
-              {mode === "editor" ? (
-                <span className="self-center font-mono text-[10px] text-muted-foreground">
-                  Ctrl+Enter
-                </span>
-              ) : null}
             </div>
           }
         >

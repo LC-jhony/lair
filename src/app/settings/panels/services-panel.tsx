@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import {
+  BanIcon,
   BoxIcon,
   ChevronDownIcon,
   CylinderIcon,
@@ -197,13 +198,15 @@ function ServiceCard({
   const installed = service.status !== "not-installed"
   const running = service.status === "running"
   const busy = manager.busy === service.id
+  const versions = service.versions ?? []
+  // No published build for this platform (e.g. Redis on Linux): nothing to install.
+  const unavailable = !installed && versions.length === 0
   const updatable =
     installed &&
     service.latestVersion &&
     service.latestVersion !== service.version
   const Icon = SERVICE_ICONS[service.id] ?? BoxIcon
   const [port, setPort] = useState(String(service.port ?? ""))
-  const versions = service.versions ?? []
   const [picked, setPicked] = useState("")
   const chosen = versions.includes(picked) ? picked : (versions[0] ?? "")
   const versionOptions = versions.map((version) => ({
@@ -254,7 +257,9 @@ function ServiceCard({
                 ? t("general.running")
                 : installed
                   ? t("general.stopped")
-                  : t("services.not_installed")}
+                  : unavailable
+                    ? t("services.unavailable")
+                    : t("services.not_installed")}
             </div>
           </div>
         </div>
@@ -308,6 +313,11 @@ function ServiceCard({
                 <Trash2Icon />
               </Button>
             </>
+          ) : unavailable ? (
+            <Button size="sm" variant="outline" disabled>
+              <BanIcon />
+              {t("services.unavailable")}
+            </Button>
           ) : (
             <Button
               size="sm"
@@ -360,33 +370,35 @@ function ServiceCard({
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-            <div>
-              <p className="text-xs font-medium">
-                {t("services.install_version")}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                {t("services.install_version_desc")}
-              </p>
+          {versions.length > 0 ? (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+              <div>
+                <p className="text-xs font-medium">
+                  {t("services.install_version")}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {t("services.install_version_desc")}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <SettingsSelect
+                  value={chosen}
+                  onValueChange={setPicked}
+                  options={versionOptions}
+                  className="w-32"
+                />
+                <Button
+                  size="sm"
+                  variant="success"
+                  disabled={busy || !chosen || chosen === service.version}
+                  onClick={() => void manager.install(service.id, chosen)}
+                >
+                  <DownloadIcon />
+                  {t("runtime.install")}
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <SettingsSelect
-                value={chosen}
-                onValueChange={setPicked}
-                options={versionOptions}
-                className="w-32"
-              />
-              <Button
-                size="sm"
-                variant="success"
-                disabled={busy || !chosen || chosen === service.version}
-                onClick={() => void manager.install(service.id, chosen)}
-              >
-                <DownloadIcon />
-                {t("runtime.install")}
-              </Button>
-            </div>
-          </div>
+          ) : null}
 
           {service.id === "postgres" && installed ? (
             <PostgresExtensions />

@@ -8,6 +8,7 @@ import {
   type CompletionResult,
 } from "@codemirror/autocomplete"
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
+import { javascript } from "@codemirror/lang-javascript"
 import { PostgreSQL, sql } from "@codemirror/lang-sql"
 import {
   bracketMatching,
@@ -332,6 +333,7 @@ export function SqlEditor({
   onRun,
   vocabulary,
   placeholder: hint = "SELECT * FROM …",
+  language = "sql",
   ref,
   className,
 }: {
@@ -340,17 +342,19 @@ export function SqlEditor({
   onRun?: () => void
   vocabulary: SqlVocabulary
   placeholder?: string
+  /** "shell" edits mongosh JavaScript instead of SQL. */
+  language?: "sql" | "shell"
   ref?: Ref<EditorApi>
   className?: string
 }) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const compartment = useRef<Compartment | null>(null)
-  const live = useRef({ onChange, onRun, vocabulary })
+  const live = useRef({ onChange, onRun, vocabulary, language })
 
   // The editor keeps running with the latest callbacks and schema.
   useEffect(() => {
-    live.current = { onChange, onRun, vocabulary }
+    live.current = { onChange, onRun, vocabulary, language }
   })
 
   useImperativeHandle(
@@ -378,18 +382,51 @@ export function SqlEditor({
       return
     }
 
-    const schema = new Compartment()
-    compartment.current = schema
+    const languageCompartment = new Compartment()
+    compartment.current = languageCompartment
 
-    const schemaExtension = () =>
-      sql({
-        dialect: PostgreSQL,
-        schema: Object.fromEntries([
-          ...live.current.vocabulary.tables.entries(),
-        ]),
-      })
+    const languageExtension = () =>
+      language === "shell"
+        ? javascript()
+        : sql({
+            dialect: PostgreSQL,
+            schema: Object.fromEntries([
+              ...live.current.vocabulary.tables.entries(),
+            ]),
+          })
+
+    // mongosh: after `db.` the collections are the useful names.
+    const shellCompletions = (
+      context: CompletionContext
+    ): CompletionResult | null => {
+      const doc = context.state.doc.toString()
+      const before = doc.slice(0, context.pos)
+      const word = wordAt(doc, context.pos)
+      const owner = before.slice(0, before.length - word.length)
+
+      if (!/db\.$/.test(owner)) {
+        return null
+      }
+
+      const prefix = word.toLowerCase()
+      const options = [...live.current.vocabulary.tables.keys()]
+        .filter((name) => name.startsWith(prefix))
+        .map((name) => ({ label: name, type: "type" }))
+
+      return options.length > 0
+        ? {
+            from: context.pos - word.length,
+            options,
+            validFor: /^[A-Za-z0-9_]*$/,
+          }
+        : null
+    }
 
     const completions = (context: CompletionContext): CompletionResult | null => {
+      if (live.current.language === "shell") {
+        return shellCompletions(context)
+      }
+
       const doc = context.state.doc.toString()
       const word = wordAt(doc, context.pos)
 
@@ -421,6 +458,7 @@ export function SqlEditor({
 
     const state = EditorState.create({
       doc: value,
+      selection: { anchor: value.length },
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -453,7 +491,7 @@ export function SqlEditor({
           },
         ]),
         Prec.highest(autocompletion({ override: [completions] })),
-        schema.of(schemaExtension()),
+        languageCompartment.of(languageExtension()),
         placeholder(hint),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -478,21 +516,24 @@ export function SqlEditor({
 
   useEffect(() => {
     const current = view.current
-    const schema = compartment.current
+    const languageCompartment = compartment.current
 
-    if (!current || !schema) {
+    if (!current || !languageCompartment) {
       return
     }
 
     current.dispatch({
-      effects: schema.reconfigure(
-        sql({
-          dialect: PostgreSQL,
-          schema: Object.fromEntries([...vocabulary.tables.entries()]),
-        })
+      effects: languageCompartment.reconfigure(
+        language === "shell"
+          ? javascript()
+          : sql({
+              dialect: PostgreSQL,
+              schema: Object.fromEntries([...vocabulary.tables.entries()]),
+            })
       ),
     })
-  }, [vocabulary])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vocabulary, language])
 
   useEffect(() => {
     const current = view.current
@@ -504,6 +545,7 @@ export function SqlEditor({
     if (text !== value) {
       current.dispatch({
         changes: { from: 0, to: text.length, insert: value },
+        selection: { anchor: value.length },
       })
     }
   }, [value])

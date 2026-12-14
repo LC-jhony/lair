@@ -180,6 +180,95 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Runs a mongosh script against the local server (`database` may be empty).
+async fn mongo(
+    dir: &Path,
+    data_dir: &Path,
+    port: &str,
+    database: &str,
+    script: &str,
+) -> Result<String, String> {
+    let shell = client(dir, data_dir, &["mongosh", "mongo"])?;
+    let url = if database.is_empty() {
+        format!("mongodb://127.0.0.1:{port}")
+    } else {
+        format!("mongodb://127.0.0.1:{port}/{database}")
+    };
+
+    run(&shell, &[url, "--quiet".into(), "--eval".into(), script.into()]).await
+}
+
+/// One document value as a table cell.
+fn mongo_cell(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Turns mongosh's EJSON output into columns and rows: an array of documents is
+/// a table, an object a single row and anything else a message.
+fn mongo_result(text: &str) -> QueryResult {
+    let trimmed = text.trim();
+
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            message: trimmed.to_string(),
+        };
+    };
+
+    match value {
+        serde_json::Value::Array(items) => {
+            if items.iter().all(serde_json::Value::is_object) {
+                let mut columns: Vec<String> = Vec::new();
+
+                for item in &items {
+                    for key in item.as_object().map(|object| object.keys()).into_iter().flatten() {
+                        if !columns.contains(key) {
+                            columns.push(key.clone());
+                        }
+                    }
+                }
+
+                let rows = items
+                    .iter()
+                    .map(|item| {
+                        columns
+                            .iter()
+                            .map(|column| item.get(column).map(mongo_cell).unwrap_or_default())
+                            .collect()
+                    })
+                    .collect();
+
+                QueryResult {
+                    columns,
+                    rows,
+                    message: String::new(),
+                }
+            } else {
+                QueryResult {
+                    columns: vec!["value".to_string()],
+                    rows: items.iter().map(|item| vec![mongo_cell(item)]).collect(),
+                    message: String::new(),
+                }
+            }
+        }
+        serde_json::Value::Object(object) => QueryResult {
+            columns: object.keys().cloned().collect(),
+            rows: vec![object.values().map(mongo_cell).collect()],
+            message: String::new(),
+        },
+        other => QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            message: mongo_cell(&other),
+        },
+    }
+}
+
 /// The databases a server creates for itself: the Database panel lists only
 /// the ones the user or a project created.
 pub fn is_system_database(id: &str, name: &str) -> bool {
@@ -323,6 +412,11 @@ pub async fn create(
             )
             .await?;
         }
+        "mongodb" => {
+            // A database exists once it has something in it.
+            let script = format!(r#"db.getSiblingDB("{name}").createCollection("default")"#);
+            mongo(&dir, data_dir, &port, "", &script).await?;
+        }
         other => return Err(format!("creating databases on {other} is not wired yet")),
     }
 
@@ -379,6 +473,10 @@ pub async fn drop(
                 ],
             )
             .await?;
+        }
+        "mongodb" => {
+            let script = format!(r#"db.getSiblingDB("{name}").dropDatabase()"#);
+            mongo(&dir, data_dir, &port, "", &script).await?;
         }
         other => return Err(format!("dropping databases on {other} is not wired yet")),
     }
@@ -503,6 +601,16 @@ pub async fn query(
                 message: String::new(),
             })
         }
+        "mongodb" => {
+            // mongosh JavaScript: the code runs with `db` on the open database,
+            // and a cursor is turned into its documents so the EJSON is a table.
+            let code = serde_json::to_string(sql).map_err(|error| error.to_string())?;
+            let script = format!(
+                r#"const __r = eval({code}); print(EJSON.stringify(__r && typeof __r.toArray === "function" ? __r.toArray() : __r, null, 2))"#
+            );
+            let text = mongo(&dir, data_dir, &port, database, &script).await?;
+            return Ok(mongo_result(&text));
+        }
         other => Err(format!("running queries on {other} is not wired yet")),
     }
 }
@@ -585,6 +693,44 @@ pub async fn tables(
             )).await?;
             (columns, keys, refs)
         }
+        "mongodb" => {
+            // Collections are the tables; their fields come from a sample.
+            let script = r#"const __out = db.getCollectionNames().sort().map(__name => { const __fields = {}; db.getCollection(__name).find({}).limit(25).toArray().forEach(__doc => { Object.entries(__doc).forEach(([__k, __v]) => { if (!__fields[__k]) __fields[__k] = __v === null ? "null" : (__v && __v.constructor && __v.constructor.name) || typeof __v; }); }); return { name: __name, columns: Object.entries(__fields).map(([__k, __t]) => ({ name: __k, type: __t })) }; }); print(EJSON.stringify(__out))"#;
+            let text = mongo(&dir, data_dir, &port, database, script).await?;
+            let entries: Vec<serde_json::Value> =
+                serde_json::from_str(text.trim()).map_err(|error| error.to_string())?;
+
+            return Ok(entries
+                .into_iter()
+                .map(|entry| {
+                    let columns = entry["columns"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|column| {
+                            let name =
+                                column["name"].as_str().unwrap_or_default().to_string();
+                            Column {
+                                primary: name == "_id",
+                                data_type: column["type"]
+                                    .as_str()
+                                    .unwrap_or("mixed")
+                                    .to_string(),
+                                nullable: true,
+                                references: None,
+                                name,
+                            }
+                        })
+                        .collect();
+
+                    Table {
+                        name: entry["name"].as_str().unwrap_or_default().to_string(),
+                        columns,
+                    }
+                })
+                .collect());
+        }
         other => return Err(format!("inspecting tables on {other} is not wired yet")),
     };
 
@@ -646,6 +792,30 @@ mod tests {
         assert_eq!(csv_line("id,name"), vec!["id", "name"]);
         assert_eq!(csv_line("1,\"a,b\""), vec!["1", "a,b"]);
         assert_eq!(csv_line("2,\"say \"\"hi\"\"\""), vec!["2", "say \"hi\""]);
+    }
+
+    #[test]
+    fn turns_mongo_output_into_a_table() {
+        let result = mongo_result(
+            r#"[{"_id": {"$oid": "ab"}, "name": "uno", "n": 1}, {"name": "dos", "ok": true}]"#,
+        );
+        assert_eq!(result.columns, vec!["_id", "n", "name", "ok"]);
+        assert_eq!(result.rows[0], vec![r#"{"$oid":"ab"}"#, "1", "uno", ""]);
+        assert_eq!(result.rows[1], vec!["", "", "dos", "true"]);
+
+        let single = mongo_result(r#"{"acknowledged": true, "insertedId": {"$oid": "cd"}}"#);
+        assert_eq!(single.columns, vec!["acknowledged", "insertedId"]);
+        assert_eq!(
+            single.rows,
+            vec![vec!["true".to_string(), r#"{"$oid":"cd"}"#.to_string()]]
+        );
+
+        let scalar = mongo_result("42");
+        assert!(scalar.columns.is_empty());
+        assert_eq!(scalar.message, "42");
+
+        let text = mongo_result("WriteError: nope");
+        assert_eq!(text.message, "WriteError: nope");
     }
 
     #[test]

@@ -115,6 +115,20 @@ export function DatabasePanel() {
   }, [])
 
   useEffect(() => {
+    // The starter text follows the engine, but only while it is untouched.
+    const engine = connection?.engine
+    if (engine) {
+      setSql((current) =>
+        current === "" || current === "SELECT * FROM "
+          ? engine === "mongodb"
+            ? ""
+            : "SELECT * FROM "
+          : current
+      )
+    }
+  }, [connection?.engine])
+
+  useEffect(() => {
     if (connection) {
       void refreshDatabases(connection.id)
     }
@@ -453,7 +467,13 @@ export function DatabasePanel() {
                           "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
                           CHIP_TONES[index % CHIP_TONES.length]
                         )}
-                        onClick={() => editor.current?.insert(table.name)}
+                        onClick={() =>
+                          editor.current?.insert(
+                            connection?.engine === "mongodb"
+                              ? `db.${table.name}.find({})`
+                              : table.name
+                          )
+                        }
                       >
                         <Table2Icon className="size-2.5 opacity-70" />
                         {table.name}
@@ -468,10 +488,23 @@ export function DatabasePanel() {
                 ref={editor}
                 value={sql}
                 vocabulary={tokenVocabulary}
-                placeholder="SELECT * FROM …"
+                language={
+                  connection?.engine === "mongodb" ? "shell" : "sql"
+                }
+                placeholder={
+                  connection?.engine === "mongodb"
+                    ? "db.items.find({})"
+                    : "SELECT * FROM …"
+                }
                 onChange={setSql}
                 onRun={() => void run()}
               />
+
+              {connection?.engine === "mongodb" ? (
+                <p className="text-[11px] text-muted-foreground">
+                  {t("database.mongo_hint")}
+                </p>
+              ) : null}
 
               {result ? <ResultTable result={result} /> : null}
             </div>

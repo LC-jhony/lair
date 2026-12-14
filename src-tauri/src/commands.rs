@@ -1587,6 +1587,38 @@ pub async fn app_uninstall(
     if state.data_dir.exists() {
         fs::remove_dir_all(&state.data_dir).map_err(|error| error.to_string())?;
     }
+
+    // The webview profile, the desktop entry and the icons live outside the
+    // data folder; an uninstall that leaves them behind is not one.
+    let identifier = app.config().identifier.clone();
+    let mut leftovers = Vec::new();
+
+    if let Ok(dir) = app.path().app_data_dir() {
+        leftovers.push(dir);
+    }
+    if let Ok(dir) = app.path().app_cache_dir() {
+        leftovers.push(dir);
+    }
+    if let Ok(dir) = app.path().data_dir() {
+        leftovers.push(dir.join("applications").join(format!("{identifier}.desktop")));
+        for size in ["32x32", "128x128", "256x256"] {
+            leftovers.push(
+                dir.join("icons/hicolor")
+                    .join(size)
+                    .join("apps")
+                    .join(format!("{identifier}.png")),
+            );
+        }
+    }
+
+    for path in leftovers {
+        if !path.exists() {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path)) {
+            warnings.push(format!("could not remove {}: {error}", path.display()));
+        }
+    }
     emit_uninstall(&app, 4, 1.0);
 
     // Last: removing the package deletes the binary this process runs from.

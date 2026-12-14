@@ -146,13 +146,32 @@ fn client(dir: &Path, names: &[&str]) -> Result<PathBuf, String> {
         if let Some(found) = services::find_binary(dir, name) {
             return Ok(found);
         }
+
+        // A system-wide client (mongosh from npm, mysql-client…) works too.
+        if let Some(found) = find_in_path(name) {
+            return Ok(found);
+        }
     }
 
-    Err(format!(
-        "none of {} was found in {}",
-        names.join(", "),
-        dir.display()
-    ))
+    Err(if names.contains(&"mongosh") {
+        "MongoDB ships no shell: install mongosh (npm i -g mongosh) to browse its databases"
+            .to_string()
+    } else {
+        format!(
+            "none of {} was found in {} or PATH",
+            names.join(", "),
+            dir.display()
+        )
+    })
+}
+
+/// First `name` executable in `PATH`.
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 /// The databases a server creates for itself: the Database panel lists only

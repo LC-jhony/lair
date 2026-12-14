@@ -8,20 +8,26 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { useT } from "@/lib/i18n"
 import type { QueryResult } from "@/lib/lair/api"
 
-const PAGE_SIZES = [25, 50, 100, 200]
+const PAGE_SIZES = [10, 25, 50, 100, 200]
 
 export function ResultTable({ result }: { result: QueryResult }) {
   const t = useT()
   const [page, setPage] = useState(0)
-  const [pageSize, setPageSize] = useState(PAGE_SIZES[1])
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0])
 
   // A new result starts at its first page.
   useEffect(() => {
     setPage(0)
-    setPageSize((size) => (PAGE_SIZES.includes(size) ? size : PAGE_SIZES[1]))
   }, [result])
 
   if (result.message) {
@@ -40,18 +46,18 @@ export function ResultTable({ result }: { result: QueryResult }) {
 
   return (
     <div className="overflow-hidden rounded-lg border">
-      <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5">
+      <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2">
         <Badge variant="secondary">{t("database.rows", { count: total })}</Badge>
-        <span className="truncate font-mono text-[11px] text-muted-foreground">
+        <span className="truncate font-mono text-xs text-muted-foreground">
           {result.columns.join(" · ")}
         </span>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-left font-mono text-[11px]">
+        <table className="w-full text-left font-mono text-xs">
           <thead>
             <tr className="border-b">
               {result.columns.map((column) => (
-                <th key={column} className="px-3 py-1.5 font-semibold">
+                <th key={column} className="px-3 py-2 font-semibold">
                   {column}
                 </th>
               ))}
@@ -59,9 +65,16 @@ export function ResultTable({ result }: { result: QueryResult }) {
           </thead>
           <tbody>
             {rows.map((row, index) => (
-              <tr key={start + index} className="border-b last:border-0">
+              <tr
+                key={start + index}
+                className="border-b last:border-0 hover:bg-muted/30"
+              >
                 {row.map((cell, cellIndex) => (
-                  <td key={cellIndex} className="max-w-64 truncate px-3 py-1" title={cell}>
+                  <td
+                    key={cellIndex}
+                    className="max-w-64 truncate px-3 py-1.5"
+                    title={cell}
+                  >
                     {cell}
                   </td>
                 ))}
@@ -75,20 +88,28 @@ export function ResultTable({ result }: { result: QueryResult }) {
         <div className="flex items-center gap-2 border-t bg-muted/20 px-2 py-1.5">
           <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             {t("database.page_size")}
-            <select
-              value={pageSize}
-              onChange={(event) => {
-                setPageSize(Number(event.target.value))
+            <Select
+              value={String(pageSize)}
+              onValueChange={(next) => {
+                setPageSize(Number(next))
                 setPage(0)
               }}
-              className="h-6 rounded-md border bg-background px-1 font-mono text-[11px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             >
-              {PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>
-                  {size}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label={t("database.page_size")}
+                className="h-6 w-16 px-2 font-mono text-[11px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZES.map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {size}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
           <span className="ml-2 text-[11px] text-muted-foreground tabular-nums">
             {t("database.page_range", {

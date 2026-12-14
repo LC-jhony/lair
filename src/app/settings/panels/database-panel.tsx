@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,8 +8,6 @@ import {
 } from "react"
 import {
   DatabaseIcon,
-  KeyRoundIcon,
-  Link2Icon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -20,10 +17,11 @@ import {
 import { toast } from "sonner"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
+import { ErdDiagram } from "@/components/database/erd-diagram"
+import { ResultTable } from "@/components/database/result-table"
+import { SqlEditor, SQL_WORDS } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
 import {
   createDatabase,
   databaseTables,
@@ -47,71 +45,6 @@ import {
   SettingsSection,
   StatusDot,
 } from "../components/settings-primitives"
-
-const SQL_KEYWORDS = [
-  "SELECT",
-  "FROM",
-  "WHERE",
-  "JOIN",
-  "LEFT JOIN",
-  "RIGHT JOIN",
-  "INNER JOIN",
-  "ON",
-  "AND",
-  "OR",
-  "NOT",
-  "NULL",
-  "IS",
-  "IN",
-  "LIKE",
-  "ORDER BY",
-  "GROUP BY",
-  "HAVING",
-  "LIMIT",
-  "OFFSET",
-  "INSERT INTO",
-  "VALUES",
-  "UPDATE",
-  "SET",
-  "DELETE FROM",
-  "CREATE TABLE",
-  "ALTER TABLE",
-  "DROP TABLE",
-  "CREATE DATABASE",
-  "DROP DATABASE",
-  "CREATE INDEX",
-  "PRIMARY KEY",
-  "FOREIGN KEY",
-  "REFERENCES",
-  "DEFAULT",
-  "UNIQUE",
-  "ASC",
-  "DESC",
-  "COUNT",
-  "SUM",
-  "AVG",
-  "MIN",
-  "MAX",
-  "COALESCE",
-  "CAST",
-  "AS",
-  "EXISTS",
-  "BETWEEN",
-  "UNION",
-  "UNION ALL",
-  "DISTINCT",
-  "CASE",
-  "WHEN",
-  "THEN",
-  "ELSE",
-  "END",
-  "BEGIN",
-  "COMMIT",
-  "ROLLBACK",
-]
-
-const TABLE_HEADER = 33
-const TABLE_ROW = 22
 
 const CHIP_TONES = [
   "border-sky-500/40 text-sky-600 hover:bg-sky-500/10 dark:text-sky-300",
@@ -211,7 +144,7 @@ export function DatabasePanel() {
   }, [connection, database])
 
   const vocabulary = useMemo(() => {
-    const words = new Set<string>(SQL_KEYWORDS)
+    const words = new Set<string>(SQL_WORDS)
 
     for (const table of tables) {
       words.add(table.name)
@@ -223,6 +156,18 @@ export function DatabasePanel() {
 
     return [...words]
   }, [tables])
+
+  const tokenVocabulary = useMemo(
+    () => ({
+      tables: new Set(tables.map((table) => table.name.toLowerCase())),
+      columns: new Set(
+        tables.flatMap((table) =>
+          table.columns.map((column) => column.name.toLowerCase())
+        )
+      ),
+    }),
+    [tables]
+  )
 
   const word = wordBefore(sql, caret)
   const suggestions = useMemo(() => {
@@ -396,9 +341,13 @@ export function DatabasePanel() {
         }
       />
 
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 font-mono text-[11px] text-destructive">
+          {error}
+        </div>
+      ) : null}
 
-      <div className="grid items-start gap-4 xl:grid-cols-[230px_minmax(0,1fr)]">
+      <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
         <SettingsSection
           title={t("database.connections")}
           description={t("database.connections_desc")}
@@ -554,6 +503,11 @@ export function DatabasePanel() {
                   {t("database.run")}
                 </Button>
               ) : null}
+              {mode === "editor" ? (
+                <span className="self-center font-mono text-[10px] text-muted-foreground">
+                  Ctrl+Enter
+                </span>
+              ) : null}
             </div>
           }
         >
@@ -574,7 +528,7 @@ export function DatabasePanel() {
                       {tables.length}
                     </span>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
                     {tables.map((table, index) => (
                       <button
                         key={table.name}
@@ -593,11 +547,11 @@ export function DatabasePanel() {
                 </div>
               ) : null}
 
-              <Textarea
-                ref={editor}
+              <SqlEditor
+                textareaRef={editor}
                 value={sql}
-                spellCheck={false}
-                className="min-h-32 font-mono text-xs"
+                vocabulary={tokenVocabulary}
+                placeholder="SELECT * FROM …"
                 onChange={(event) => {
                   setSql(event.target.value)
                   setCaret(event.target.selectionStart ?? 0)
@@ -634,209 +588,17 @@ export function DatabasePanel() {
 
               {result ? <ResultTable result={result} /> : null}
             </div>
+          ) : tables.length === 0 ? (
+            <EmptyState
+              icon={<Table2Icon className="size-6" />}
+              title={t("database.no_tables")}
+              description={t("database.no_tables_desc")}
+            />
           ) : (
-            <Erd tables={tables} />
+            <ErdDiagram tables={tables} />
           )}
         </SettingsSection>
       </div>
-    </div>
-  )
-}
-
-function ResultTable({ result }: { result: QueryResult }) {
-  const t = useT()
-
-  if (result.message) {
-    return (
-      <pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-[11px]">
-        {result.message}
-      </pre>
-    )
-  }
-
-  return (
-    <div className="overflow-hidden rounded-lg border">
-      <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5">
-        <Badge variant="secondary">
-          {t("database.rows", { count: result.rows.length })}
-        </Badge>
-        <span className="truncate font-mono text-[11px] text-muted-foreground">
-          {result.columns.join(" · ")}
-        </span>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left font-mono text-[11px]">
-          <thead>
-            <tr className="border-b">
-              {result.columns.map((column) => (
-                <th key={column} className="px-3 py-1.5 font-semibold">
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {result.rows.map((row, index) => (
-              <tr key={index} className="border-b last:border-0">
-                {row.map((cell, cellIndex) => (
-                  <td key={cellIndex} className="max-w-64 truncate px-3 py-1">
-                    {cell}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
-type Line = { id: string; x1: number; y1: number; x2: number; y2: number }
-
-function Erd({ tables }: { tables: DatabaseTable[] }) {
-  const t = useT()
-  const container = useRef<HTMLDivElement>(null)
-  const cards = useRef(new Map<string, HTMLDivElement>())
-  const [lines, setLines] = useState<Line[]>([])
-
-  const measure = useCallback(() => {
-    const base = container.current?.getBoundingClientRect()
-
-    if (!base) {
-      return
-    }
-
-    const next: Line[] = []
-
-    for (const table of tables) {
-      const from = cards.current.get(table.name)
-
-      if (!from) {
-        continue
-      }
-
-      const fromRect = from.getBoundingClientRect()
-
-      table.columns.forEach((column, index) => {
-        if (!column.references) {
-          return
-        }
-
-        const [targetName, targetColumn] = column.references.split(".")
-        const target = cards.current.get(targetName)
-
-        if (!target) {
-          return
-        }
-
-        const targetTable = tables.find((entry) => entry.name === targetName)
-        const targetIndex =
-          targetTable?.columns.findIndex(
-            (entry) => entry.name === targetColumn
-          ) ?? 0
-        const targetRect = target.getBoundingClientRect()
-        const rightward = targetRect.left >= fromRect.left
-        const x1 = (rightward ? fromRect.right : fromRect.left) - base.left
-        const x2 = (rightward ? targetRect.left : targetRect.right) - base.left
-        const y1 =
-          fromRect.top -
-          base.top +
-          TABLE_HEADER +
-          index * TABLE_ROW +
-          TABLE_ROW / 2
-        const y2 =
-          targetRect.top -
-          base.top +
-          TABLE_HEADER +
-          targetIndex * TABLE_ROW +
-          TABLE_ROW / 2
-
-        next.push({ id: `${table.name}.${column.name}`, x1, y1, x2, y2 })
-      })
-    }
-
-    setLines(next)
-  }, [tables])
-
-  useLayoutEffect(() => {
-    measure()
-  }, [measure])
-
-  useEffect(() => {
-    window.addEventListener("resize", measure)
-    return () => window.removeEventListener("resize", measure)
-  }, [measure])
-
-  if (tables.length === 0) {
-    return (
-      <EmptyState
-        icon={<Table2Icon className="size-6" />}
-        title={t("database.no_tables")}
-        description={t("database.no_tables_desc")}
-      />
-    )
-  }
-
-  return (
-    <div ref={container} className="relative">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {tables.map((table) => (
-          <div
-            key={table.name}
-            ref={(element) => {
-              if (element) {
-                cards.current.set(table.name, element)
-              } else {
-                cards.current.delete(table.name)
-              }
-            }}
-            className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md"
-          >
-            <div className="flex items-center gap-1.5 border-b bg-muted/40 px-2.5 py-1.5">
-              <Table2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate font-mono text-xs font-semibold">
-                {table.name}
-              </span>
-              <Badge variant="secondary" className="ml-auto">
-                {table.columns.length}
-              </Badge>
-            </div>
-            <div>
-              {table.columns.map((column) => (
-                <div
-                  key={column.name}
-                  className="flex h-[22px] items-center gap-1.5 px-2.5 font-mono text-[11px] even:bg-muted/20 hover:bg-muted/40"
-                >
-                  {column.primary ? (
-                    <KeyRoundIcon className="size-3 shrink-0 text-amber-500" />
-                  ) : column.references ? (
-                    <Link2Icon className="size-3 shrink-0 text-sky-500" />
-                  ) : (
-                    <span className="size-3 shrink-0" />
-                  )}
-                  <span className="truncate">{column.name}</span>
-                  <span className="ml-auto truncate text-[10px] text-muted-foreground">
-                    {column.dataType}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      <svg className="pointer-events-none absolute inset-0 h-full w-full">
-        {lines.map((line) => (
-          <path
-            key={line.id}
-            d={`M ${line.x1} ${line.y1} C ${(line.x1 + line.x2) / 2} ${line.y1}, ${(line.x1 + line.x2) / 2} ${line.y2}, ${line.x2} ${line.y2}`}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.2"
-            className="text-sky-500/50"
-          />
-        ))}
-      </svg>
     </div>
   )
 }

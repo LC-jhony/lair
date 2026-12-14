@@ -1,6 +1,6 @@
 [package]
 name = "lair"
-version = "1.1.0"
+version = "1.0.0"
 description = "Lair, the local web server for PHP and Node sites"
 authors = ["Jhony"]
 edition = "2024"

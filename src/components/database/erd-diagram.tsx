@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react"
-import { KeyRoundIcon, Link2Icon, Table2Icon } from "lucide-react"
+import { useMemo, useRef, useState } from "react"
+import { KeyRoundIcon, Link2Icon, RotateCcwIcon, Table2Icon } from "lucide-react"
 import { cn } from "cn"
 
+import { Button } from "@/components/ui/button"
 import { useT } from "@/lib/i18n"
 import type { DatabaseTable } from "@/lib/lair/api"
 
@@ -10,6 +11,9 @@ const HEADER = 34
 const ROW = 22
 const GAP_X = 72
 const GAP_Y = 20
+/// A column never grows past this: a layer with many tables wraps into
+/// further columns instead of one endless strip.
+const MAX_COLUMN_HEIGHT = 720
 
 type Placed = {
   table: DatabaseTable
@@ -23,6 +27,15 @@ type Edge = {
   path: string
   from: string
   to: string
+}
+
+type Move = { x: number; y: number }
+
+function stackHeight(group: DatabaseTable[]): number {
+  return group.reduce(
+    (sum, table) => sum + HEADER + table.columns.length * ROW + GAP_Y,
+    -GAP_Y
+  )
 }
 
 /** Columns of tables, parents to the left of whatever references them. */
@@ -68,26 +81,42 @@ function placeTables(tables: DatabaseTable[]) {
     }
   }
 
-  const columns = new Map<number, DatabaseTable[]>()
+  const byLayer = new Map<number, DatabaseTable[]>()
 
   for (const table of tables) {
     const index = layer.get(table.name) ?? 0
-    columns.set(index, [...(columns.get(index) ?? []), table])
+    byLayer.set(index, [...(byLayer.get(index) ?? []), table])
   }
 
-  // Consecutive columns only: a sparse layer numbering would leave gaps.
-  const order = [...columns.keys()].sort((a, b) => a - b)
-  const groups = order.map((index) => columns.get(index) ?? [])
-  const columnHeights = groups.map((group) =>
-    group.reduce((sum, table) => sum + HEADER + table.columns.length * ROW + GAP_Y, -GAP_Y)
-  )
-  const height = Math.max(0, ...columnHeights)
+  // Consecutive columns only, and each layer wrapped so no column is taller
+  // than MAX_COLUMN_HEIGHT.
+  const columns: DatabaseTable[][] = []
+
+  for (const index of [...byLayer.keys()].sort((a, b) => a - b)) {
+    const group = [...(byLayer.get(index) ?? [])].sort((a, b) =>
+      a.name.localeCompare(b.name)
+    )
+    let current: DatabaseTable[] = []
+
+    for (const table of group) {
+      if (current.length > 0 && stackHeight([...current, table]) > MAX_COLUMN_HEIGHT) {
+        columns.push(current)
+        current = []
+      }
+      current.push(table)
+    }
+
+    if (current.length > 0) {
+      columns.push(current)
+    }
+  }
+
+  const heights = columns.map(stackHeight)
+  const height = Math.max(0, ...heights)
   const placed: Placed[] = []
 
-  groups.forEach((group, columnIndex) => {
-    group.sort((a, b) => a.name.localeCompare(b.name))
-
-    let y = Math.max(0, (height - columnHeights[columnIndex]) / 2)
+  columns.forEach((group, columnIndex) => {
+    let y = Math.max(0, (height - heights[columnIndex]) / 2)
 
     for (const table of group) {
       placed.push({
@@ -100,7 +129,11 @@ function placeTables(tables: DatabaseTable[]) {
     }
   })
 
-  return { placed, width: Math.max(0, groups.length) * (CARD_WIDTH + GAP_X) - GAP_X, height }
+  return {
+    placed,
+    width: Math.max(0, columns.length) * (CARD_WIDTH + GAP_X) - GAP_X,
+    height,
+  }
 }
 
 /** One curve per foreign key, from the child column to the parent column. */
@@ -174,8 +207,34 @@ function typeTone(type: string): string {
 export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
   const t = useT()
   const [active, setActive] = useState<string | null>(null)
+  const [moved, setMoved] = useState<Record<string, Move>>({})
+  const drag = useRef<{ name: string; dx: number; dy: number } | null>(null)
+
   const { placed, width, height } = useMemo(() => placeTables(tables), [tables])
-  const edges = useMemo(() => buildEdges(placed), [placed])
+
+  const positioned = useMemo(
+    () =>
+      placed.map((entry) => ({
+        ...entry,
+        ...(moved[entry.table.name] ?? {}),
+      })),
+    [placed, moved]
+  )
+
+  const edges = useMemo(() => buildEdges(positioned), [positioned])
+
+  const canvas = {
+    width: Math.max(
+      width,
+      ...positioned.map((entry) => entry.x + CARD_WIDTH)
+    ),
+    height: Math.max(
+      height,
+      ...positioned.map((entry) => entry.y + entry.height)
+    ),
+  }
+
+  const movedCount = Object.keys(moved).length
 
   const related = useMemo(() => {
     if (!active) {
@@ -197,11 +256,14 @@ export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="relative overflow-auto rounded-xl border bg-muted/20 p-4">
-        <div className="relative mx-auto" style={{ width, height }}>
+        <div
+          className="relative mx-auto"
+          style={{ width: canvas.width, height: canvas.height }}
+        >
           <svg
             className="pointer-events-none absolute inset-0"
-            width={width}
-            height={height}
+            width={canvas.width}
+            height={canvas.height}
           >
             <defs>
               <marker
@@ -217,7 +279,8 @@ export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
               </marker>
             </defs>
             {edges.map((edge) => {
-              const lit = active !== null && (edge.from === active || edge.to === active)
+              const lit =
+                active !== null && (edge.from === active || edge.to === active)
               const dim = active !== null && !lit
 
               return (
@@ -240,13 +303,17 @@ export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
             })}
           </svg>
 
-          {placed.map(({ table, x, y }) => {
+          {positioned.map(({ table, x, y }) => {
             const dim = active !== null && !related.has(table.name)
 
             return (
               <div
                 key={table.name}
-                onMouseEnter={() => setActive(table.name)}
+                onMouseEnter={() => {
+                  if (!drag.current) {
+                    setActive(table.name)
+                  }
+                }}
                 onMouseLeave={() => setActive(null)}
                 className={cn(
                   "absolute overflow-hidden rounded-xl border bg-card shadow-sm transition-all duration-150",
@@ -256,7 +323,40 @@ export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
                 )}
                 style={{ left: x, top: y, width: CARD_WIDTH }}
               >
-                <div className="flex items-center gap-1.5 border-b bg-gradient-to-r from-sky-500/10 via-violet-500/10 to-transparent px-2.5 py-1.5">
+                <div
+                  className="flex cursor-grab touch-none items-center gap-1.5 border-b bg-gradient-to-r from-sky-500/10 via-violet-500/10 to-transparent px-2.5 py-1.5 active:cursor-grabbing"
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) {
+                      return
+                    }
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                    drag.current = {
+                      name: table.name,
+                      dx: event.clientX - x,
+                      dy: event.clientY - y,
+                    }
+                  }}
+                  onPointerMove={(event) => {
+                    const current = drag.current
+                    if (!current) {
+                      return
+                    }
+                    setMoved((all) => ({
+                      ...all,
+                      [current.name]: {
+                        x: Math.max(0, event.clientX - current.dx),
+                        y: Math.max(0, event.clientY - current.dy),
+                      },
+                    }))
+                  }}
+                  onPointerUp={(event) => {
+                    drag.current = null
+                    event.currentTarget.releasePointerCapture(event.pointerId)
+                  }}
+                  onPointerCancel={() => {
+                    drag.current = null
+                  }}
+                >
                   <Table2Icon className="size-3.5 shrink-0 text-sky-500" />
                   <span className="truncate font-mono text-xs font-semibold">
                     {table.name}
@@ -300,7 +400,22 @@ export function ErdDiagram({ tables }: { tables: DatabaseTable[] }) {
           })}
         </div>
       </div>
-      <p className="text-[11px] text-muted-foreground">{t("database.erd_hint")}</p>
+      <div className="flex items-center gap-2">
+        <p className="text-[11px] text-muted-foreground">
+          {t("database.erd_hint")}
+        </p>
+        {movedCount > 0 ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            className="ml-auto"
+            onClick={() => setMoved({})}
+          >
+            <RotateCcwIcon />
+            {t("database.erd_reset")}
+          </Button>
+        ) : null}
+      </div>
     </div>
   )
 }

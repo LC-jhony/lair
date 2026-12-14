@@ -272,6 +272,8 @@ export function completeSql(
 export type EditorApi = {
   insert: (text: string) => void
   focus: () => void
+  /** The selected text, empty when there is no selection. */
+  selection: () => string
 }
 
 const EDITOR_HEIGHT = 176
@@ -373,6 +375,14 @@ export function SqlEditor({
         current.focus()
       },
       focus: () => view.current?.focus(),
+      selection: () => {
+        const current = view.current
+        if (!current) {
+          return ""
+        }
+        const { from, to } = current.state.selection.main
+        return current.state.sliceDoc(from, to)
+      },
     }),
     []
   )

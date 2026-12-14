@@ -7,6 +7,7 @@ import {
 } from "react"
 import {
   DatabaseIcon,
+  HistoryIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -18,8 +19,15 @@ import { cn } from "cn"
 
 import { ErdDiagram } from "@/components/database/erd-diagram"
 import { ResultTable } from "@/components/database/result-table"
+import { SchemaTree } from "@/components/database/schema-tree"
 import { SqlEditor, type EditorApi } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
   createDatabase,
@@ -45,13 +53,18 @@ import {
   StatusDot,
 } from "../components/settings-primitives"
 
-const CHIP_TONES = [
-  "border-sky-500/40 text-sky-600 hover:bg-sky-500/10 dark:text-sky-300",
-  "border-violet-500/40 text-violet-600 hover:bg-violet-500/10 dark:text-violet-300",
-  "border-emerald-500/40 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-300",
-  "border-amber-500/40 text-amber-600 hover:bg-amber-500/10 dark:text-amber-300",
-  "border-rose-500/40 text-rose-600 hover:bg-rose-500/10 dark:text-rose-300",
-]
+const HISTORY_KEY = "lair.sql.history"
+
+function loadHistory(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]")
+    return Array.isArray(parsed)
+      ? parsed.filter((entry) => typeof entry === "string").slice(0, 30)
+      : []
+  } catch {
+    return []
+  }
+}
 
 function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
@@ -71,6 +84,8 @@ export function DatabasePanel() {
   const [mode, setMode] = useState<Mode>("editor")
   const [sql, setSql] = useState("SELECT * FROM ")
   const [result, setResult] = useState<QueryResult | null>(null)
+  const [elapsed, setElapsed] = useState<number | undefined>(undefined)
+  const [history, setHistory] = useState<string[]>(loadHistory)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const editor = useRef<EditorApi | null>(null)
@@ -200,13 +215,30 @@ export function DatabasePanel() {
       return
     }
 
+    // Like an IDE: the selection runs when there is one.
+    const statement = (editor.current?.selection() ?? "").trim() || sql
+
+    if (!statement.trim()) {
+      return
+    }
+
     setBusy(true)
+    const started = performance.now()
 
     try {
-      setResult(await runDatabaseQuery(connection.id, database, sql))
+      setResult(await runDatabaseQuery(connection.id, database, statement))
+      setElapsed(Math.round(performance.now() - started))
       setError(null)
+
+      const next = [
+        statement,
+        ...history.filter((entry) => entry !== statement),
+      ].slice(0, 30)
+      setHistory(next)
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(next))
     } catch (cause) {
       setResult(null)
+      setElapsed(undefined)
       setError(errorText(cause))
     } finally {
       setBusy(false)
@@ -429,15 +461,43 @@ export function DatabasePanel() {
                 </Button>
               ))}
               {mode === "editor" ? (
-                <Button
-                  size="sm"
-                  variant="success"
-                  disabled={busy || !connection?.running}
-                  onClick={() => void run()}
-                >
-                  <PlayIcon />
-                  {t("database.run")}
-                </Button>
+                <>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label={t("database.history")}
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-muted"
+                    >
+                      <HistoryIcon className="size-4" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="max-h-80 w-80 overflow-y-auto">
+                      {history.length === 0 ? (
+                        <DropdownMenuItem disabled>
+                          {t("database.history_empty")}
+                        </DropdownMenuItem>
+                      ) : (
+                        history.map((entry) => (
+                          <DropdownMenuItem
+                            key={entry}
+                            onClick={() => setSql(entry)}
+                          >
+                            <span className="truncate font-mono text-[11px]">
+                              {entry.replace(/\s+/g, " ")}
+                            </span>
+                          </DropdownMenuItem>
+                        ))
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button
+                    size="sm"
+                    variant="success"
+                    disabled={busy || !connection?.running}
+                    onClick={() => void run()}
+                  >
+                    <PlayIcon />
+                    {t("database.run")}
+                  </Button>
+                </>
               ) : null}
             </div>
           }
@@ -451,37 +511,11 @@ export function DatabasePanel() {
           {mode === "editor" ? (
             <div className="flex flex-col gap-3">
               {tables.length > 0 ? (
-                <div className="rounded-lg border bg-muted/30 p-2">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                    <Table2Icon className="size-3.5" />
-                    {t("database.tables")}
-                    <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
-                      {tables.length}
-                    </span>
-                  </div>
-                  <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
-                    {tables.map((table, index) => (
-                      <button
-                        key={table.name}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
-                          CHIP_TONES[index % CHIP_TONES.length]
-                        )}
-                        onClick={() =>
-                          editor.current?.insert(
-                            connection?.engine === "mongodb"
-                              ? `db.${table.name}.find({})`
-                              : table.name
-                          )
-                        }
-                      >
-                        <Table2Icon className="size-2.5 opacity-70" />
-                        {table.name}
-                        <span className="opacity-60">{table.columns.length}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <SchemaTree
+                  tables={tables}
+                  mongo={connection?.engine === "mongodb"}
+                  onInsert={(text) => editor.current?.insert(text)}
+                />
               ) : null}
 
               <SqlEditor
@@ -506,7 +540,23 @@ export function DatabasePanel() {
                 </p>
               ) : null}
 
-              {result ? <ResultTable result={result} /> : null}
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 uppercase">
+                  {connection?.engine ?? "–"}
+                </span>
+                <span>
+                  {connection ? `${connection.host}:${connection.port}` : "–"}
+                </span>
+                <span className="text-foreground/70">{database || "–"}</span>
+                {result ? (
+                  <span className="ml-auto tabular-nums">
+                    {t("database.rows", { count: result.rows.length })}
+                    {elapsed !== undefined ? ` · ${elapsed} ms` : ""}
+                  </span>
+                ) : null}
+              </div>
+
+              {result ? <ResultTable result={result} elapsedMs={elapsed} /> : null}
             </div>
           ) : tables.length === 0 ? (
             <EmptyState

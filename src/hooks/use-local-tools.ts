@@ -541,13 +541,21 @@ export function useAppVersions() {
       return
     }
 
-    void (async () => {
-      try {
-        setLive(await getAppVersions())
-      } catch {
-        // The panel still shows what it knows.
-      }
-    })()
+    // Re-read on focus so the panel never shows a version from before an
+    // update or a runtime change.
+    const refresh = () => {
+      void (async () => {
+        try {
+          setLive(await getAppVersions())
+        } catch {
+          // The panel still shows what it knows.
+        }
+      })()
+    }
+
+    refresh()
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
   }, [])
 
   if (!runningInTauri) {

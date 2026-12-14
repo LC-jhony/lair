@@ -156,6 +156,23 @@ export function useDumpsFeed() {
 
   useEffect(() => {
     void refresh()
+
+    if (!runningInTauri) {
+      return
+    }
+
+    // Dumps arrive from web requests while the panel is open: keep it live.
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          setRequests(await listCapturedDumps())
+        } catch {
+          // A failed poll keeps the last list.
+        }
+      })()
+    }, 2000)
+
+    return () => window.clearInterval(timer)
   }, [refresh])
 
   const clear = useCallback(async () => {

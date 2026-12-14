@@ -47,6 +47,11 @@ pub fn file(data_dir: &Path) -> PathBuf {
     data_dir.join("dumps").join("dumps.jsonl")
 }
 
+/// Dumps captured from the served sites by the prepended PHP script.
+pub fn captured_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("dumps").join("captured.jsonl")
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Appends one dump, capped at `MAX_ENTRIES` (the oldest are dropped).
@@ -89,12 +94,21 @@ pub fn append(data_dir: &Path, mut entry: Entry) -> Result<Entry, String> {
 
 /// Stored dumps, newest first.
 pub fn list(data_dir: &Path) -> Vec<Entry> {
-    let text = fs::read_to_string(file(data_dir)).unwrap_or_default();
-    text.lines()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
+    let mut entries: Vec<Entry> = [file(data_dir), captured_file(data_dir)]
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .flat_map(|text| {
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    // Newest first, across both stores.
+    entries.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| b.id.cmp(&a.id)));
+    entries.truncate(MAX_ENTRIES);
+    entries
 }
 
 /// Groups the dumps by request (or CLI run) for the UI timeline.
@@ -146,11 +160,15 @@ pub fn requests(data_dir: &Path) -> Vec<DumpRequest> {
 }
 
 pub fn clear(data_dir: &Path) -> Result<(), String> {
-    match fs::remove_file(file(data_dir)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.to_string()),
+    for path in [file(data_dir), captured_file(data_dir)] {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
     }
+
+    Ok(())
 }
 
 #[cfg(test)]

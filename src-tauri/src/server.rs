@@ -102,12 +102,73 @@ pub fn caddyfile(data_dir: &Path, routes: &[Route], ports: Ports) -> String {
 pub fn fpm_config(data_dir: &Path, version: &str) -> String {
     let run = data_dir.join("run");
     let server = data_dir.join("server");
+    // Captures dump()/dd() from every request into the Dumps panel.
+    let prepend = server.join("dump.php");
 
     format!(
-        "[global]\npid = {pid}\nerror_log = {log}\ndaemonize = no\n\n[lair]\nlisten = {socket}\nlisten.mode = 0660\npm = dynamic\npm.max_children = 8\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 4\ncatch_workers_output = yes\n",
+        "[global]\npid = {pid}\nerror_log = {log}\ndaemonize = no\n\n[lair]\nlisten = {socket}\nlisten.mode = 0660\npm = dynamic\npm.max_children = 8\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 4\ncatch_workers_output = yes\nphp_admin_value[auto_prepend_file] = {prepend}\n",
         pid = run.join(format!("fpm-{version}.pid")).display(),
         log = server.join(format!("fpm-{version}.log")).display(),
         socket = socket(data_dir, version).display(),
+        prepend = prepend.display(),
+    )
+}
+
+/// The prepended PHP script: it defines dump()/dd() before Laravel's helpers
+/// load, so their output is appended to the Dumps store as one JSON line per
+/// request instead of being printed into the response.
+fn dump_script(data_dir: &Path) -> String {
+    let capture = crate::dumps::captured_file(data_dir);
+
+    format!(
+        r#"<?php
+// Managed by Lair: captures dump()/dd() from web requests for the Dumps panel.
+if (!function_exists('dump')) {{
+    function dump(...$vars) {{
+        $render = static function ($value) {{
+            if (class_exists(\Symfony\Component\VarDumper\VarDumper::class)) {{
+                $cloner = new \Symfony\Component\VarDumper\Cloner\VarCloner();
+                $dumper = new \Symfony\Component\VarDumper\Dumper\CliDumper(null, null, ['colors' => false]);
+                ob_start();
+                $dumper->dump($cloner->cloneVar($value));
+                return ob_get_clean();
+            }}
+            return var_export($value, true);
+        }};
+        $text = '';
+        foreach ($vars as $var) {{
+            $text .= $render($var) . "\n";
+        }}
+        $entry = json_encode([
+            'id' => bin2hex(random_bytes(6)),
+            'time' => gmdate('Y-m-d\TH:i:s\Z'),
+            'site' => $_SERVER['HTTP_HOST'] ?? '',
+            'group' => ($_SERVER['REQUEST_METHOD'] ?? 'CLI') . ' ' . ($_SERVER['REQUEST_URI'] ?? ''),
+            'method' => $_SERVER['REQUEST_METHOD'] ?? '',
+            'uri' => $_SERVER['REQUEST_URI'] ?? '',
+            'text' => $text,
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        $file = {capture:?};
+        if (@filesize($file) > 5242880) {{
+            @file_put_contents($file, '');
+        }}
+        @file_put_contents($file, $entry . "\n", FILE_APPEND | LOCK_EX);
+        if (PHP_SAPI === 'cli') {{
+            echo $text;
+        }}
+        return $vars[0] ?? null;
+    }}
+}}
+if (!function_exists('dd')) {{
+    function dd(...$vars) {{
+        foreach ($vars as $var) {{
+            dump($var);
+        }}
+        exit(1);
+    }}
+}}
+"#,
+        capture = capture.to_string_lossy(),
     )
 }
 
@@ -368,6 +429,10 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
     fs::create_dir_all(&server_dir).map_err(|error| error.to_string())?;
     fs::create_dir_all(data_dir.join("run")).map_err(|error| error.to_string())?;
 
+    // The dump()/dd() capture every request prepends.
+    fs::write(server_dir.join("dump.php"), dump_script(data_dir))
+        .map_err(|error| error.to_string())?;
+
     let dns_socket = bind_dns().await?;
     let dns_port = dns_socket
         .local_addr()
@@ -399,14 +464,26 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
         fs::write(&config_path, config).map_err(|error| error.to_string())?;
         let _ = fs::remove_file(socket(data_dir, version));
 
-        let child = tokio::process::Command::new(binary)
-            .args(["-F", "-y", &config_path.to_string_lossy()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| format!("php-fpm {version}: {error}"))?;
+        let child = {
+            let mut command = tokio::process::Command::new(binary);
+            command
+                .args(["-F", "-y", &config_path.to_string_lossy()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+
+            // The runtime's managed php.ini carries the limits and Xdebug.
+            if let Ok(ini) = crate::binaries::config::path(data_dir, "php", version) {
+                if ini.exists() {
+                    command.args(["-c", &ini.to_string_lossy()]);
+                }
+            }
+
+            command
+                .spawn()
+                .map_err(|error| format!("php-fpm {version}: {error}"))?
+        };
 
         fpm.push((version.clone(), child));
     }

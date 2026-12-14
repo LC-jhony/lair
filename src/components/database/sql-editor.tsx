@@ -1,8 +1,39 @@
-import { useMemo, useRef, type ChangeEvent, type KeyboardEvent, type RefObject } from "react"
-
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react"
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete"
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
+import { PostgreSQL, sql } from "@codemirror/lang-sql"
+import {
+  bracketMatching,
+  defaultHighlightStyle,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  syntaxHighlighting,
+} from "@codemirror/language"
+import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
+import { Compartment, EditorState, Prec } from "@codemirror/state"
+import {
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  placeholder,
+  rectangularSelection,
+} from "@codemirror/view"
 import { cn } from "cn"
 
-/** Words that are highlighted and offered as completions. */
+/** Words that are completed and known to the context engine. */
 export const SQL_WORDS = [
   "SELECT",
   "FROM",
@@ -85,218 +116,405 @@ export const SQL_WORDS = [
   "PARTITION",
 ]
 
-const KEYWORDS = new Set(SQL_WORDS.filter((word) => !word.includes(" ")).concat(["LEFT", "RIGHT", "INNER", "BY", "ALL", "PRIMARY", "KEY", "TABLE"]))
-
-const FUNCTIONS = new Set([
-  "COUNT",
-  "SUM",
-  "AVG",
-  "MIN",
-  "MAX",
-  "COALESCE",
-  "CAST",
-  "NOW",
-  "LOWER",
-  "UPPER",
-  "LENGTH",
-  "SUBSTRING",
-  "TRIM",
-  "ROUND",
-  "ABS",
-  "CONCAT",
-  "GREATEST",
-  "LEAST",
-  "ROW_NUMBER",
-  "RANK",
-])
-
-export type TokenKind =
-  | "keyword"
-  | "function"
-  | "string"
-  | "number"
-  | "comment"
-  | "operator"
-  | "punctuation"
-  | "table"
-  | "column"
-  | "plain"
-
-type Token = { text: string; kind: TokenKind }
-
 export type SqlVocabulary = {
-  tables: Set<string>
+  /** Table name (lowercase) to its column names. */
+  tables: Map<string, string[]>
+  /** Every column name, lowercase, for the schema passed to the parser. */
   columns: Set<string>
 }
 
-const LINE_COMMENT = /^--[^\n]*/
-const BLOCK_COMMENT = /^\/\*[\s\S]*?(?:\*\/|$)/
-const STRING = /^'(?:[^']|'')*'?/
-const QUOTED = /^"(?:[^"]|"")*"?/
-const BACKTICK = /^`[^`]*`?/
-const NUMBER = /^\d+(?:\.\d+)?/
-const WORD = /^[A-Za-z_][A-Za-z0-9_]*/
-const OPERATOR = /^(?:<=|>=|<>|!=|::|\|\||[-+*/%=<>~^&|])/
-const PUNCTUATION = /^[(),;.[\]{}:]/
-const WHITESPACE = /^\s+/
+export type Completion = {
+  label: string
+  kind: "keyword" | "table" | "column"
+  /** The table a column belongs to. */
+  detail?: string
+}
 
-/** Splits SQL into colored tokens; table and column names come from the
- * schema currently opened so they read differently from plain identifiers. */
-export function tokenizeSql(sql: string, vocabulary: SqlVocabulary): Token[] {
-  const tokens: Token[] = []
-  let rest = sql
+/** The word under the caret (letters, digits and underscores). */
+export function wordAt(sql: string, caret: number): string {
+  return sql.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/)?.[0] ?? ""
+}
 
-  const push = (text: string, kind: TokenKind) => {
-    const last = tokens[tokens.length - 1]
-    if (last && last.kind === kind) {
-      last.text += text
-    } else {
-      tokens.push({ text, kind })
+const KEYWORD_NAMES = new Set(SQL_WORDS)
+
+/** Clauses after which a table name is expected. */
+const TABLES_AFTER = new Set(["FROM", "JOIN", "INTO", "UPDATE", "TABLE"])
+
+/** Clauses after which a column name is expected. */
+const COLUMNS_AFTER = new Set([
+  "SELECT",
+  "WHERE",
+  "ON",
+  "SET",
+  "HAVING",
+  "BY",
+  "USING",
+  "AND",
+  "OR",
+  "ORDER",
+  "GROUP",
+])
+
+/** The last SQL keyword before the word being typed. */
+function lastKeyword(before: string): string {
+  const words = before.match(/[A-Za-z_]+/g) ?? []
+
+  for (let index = words.length - 1; index >= 0; index--) {
+    const upper = words[index].toUpperCase()
+    if (KEYWORD_NAMES.has(upper)) {
+      return upper
     }
   }
 
-  while (rest.length > 0) {
-    const matchOf = (pattern: RegExp) => rest.match(pattern)?.[0] ?? null
+  return ""
+}
 
-    let text = matchOf(LINE_COMMENT) ?? matchOf(BLOCK_COMMENT)
-    let kind: TokenKind = "comment"
+/** Tables named in the statement, and their aliases. */
+function references(sql: string, vocabulary: SqlVocabulary) {
+  const tables = new Set<string>()
+  const aliases = new Map<string, string>()
+  const pattern =
+    /\b(?:from|join|into|update)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_]*))?/gi
 
-    if (text === null) {
-      text = matchOf(STRING)
-      kind = "string"
+  for (const match of sql.matchAll(pattern)) {
+    const table = match[1].toLowerCase()
+
+    if (!vocabulary.tables.has(table)) {
+      continue
     }
 
-    if (text === null) {
-      text = matchOf(QUOTED) ?? matchOf(BACKTICK)
-      kind = "plain"
-    }
+    tables.add(table)
+    aliases.set(table, table)
 
-    if (text === null) {
-      text = matchOf(NUMBER)
-      kind = "number"
+    const alias = match[2]?.toLowerCase()
+    if (alias && !KEYWORD_NAMES.has(alias.toUpperCase())) {
+      aliases.set(alias, table)
     }
-
-    if (text === null) {
-      text = matchOf(WORD)
-      if (text !== null) {
-        const upper = text.toUpperCase()
-        const lower = text.toLowerCase()
-        kind = KEYWORDS.has(upper)
-          ? "keyword"
-          : FUNCTIONS.has(upper)
-            ? "function"
-            : vocabulary.tables.has(lower)
-              ? "table"
-              : vocabulary.columns.has(lower)
-                ? "column"
-                : "plain"
-      }
-    }
-
-    if (text === null) {
-      text = matchOf(OPERATOR)
-      kind = "operator"
-    }
-
-    if (text === null) {
-      text = matchOf(PUNCTUATION)
-      kind = "punctuation"
-    }
-
-    if (text === null) {
-      text = matchOf(WHITESPACE)
-      kind = "plain"
-    }
-
-    if (text === null) {
-      text = rest[0]
-      kind = "plain"
-    }
-
-    push(text, kind)
-    rest = rest.slice(text.length)
   }
 
-  return tokens
+  return { tables, aliases }
 }
 
-const TOKEN_COLORS: Record<TokenKind, string> = {
-  keyword: "font-semibold text-sky-600 dark:text-sky-400",
-  function: "text-violet-600 dark:text-violet-400",
-  string: "text-emerald-600 dark:text-emerald-400",
-  number: "text-amber-600 dark:text-amber-400",
-  comment: "text-muted-foreground italic",
-  operator: "text-rose-500 dark:text-rose-400",
-  punctuation: "text-muted-foreground",
-  table: "text-orange-600 dark:text-orange-400",
-  column: "text-teal-600 dark:text-teal-400",
-  plain: "",
+/** IDE-style completions for the caret: tables after FROM/JOIN, columns after
+ * SELECT/WHERE/ON, the columns of an alias after `alias.`, keywords anywhere. */
+export function completeSql(
+  sql: string,
+  caret: number,
+  vocabulary: SqlVocabulary
+): Completion[] {
+  const word = wordAt(sql, caret)
+  const prefix = word.toLowerCase()
+  const before = sql.slice(0, caret - word.length)
+  const { tables, aliases } = references(sql, vocabulary)
+
+  const columnsOf = (table: string): Completion[] =>
+    (vocabulary.tables.get(table) ?? []).map((column) => ({
+      label: column,
+      kind: "column",
+      detail: table,
+    }))
+
+  // `alias.` lists only that table's columns.
+  const dotted = before.match(/([A-Za-z_][A-Za-z0-9_]*)\.$/)
+  if (dotted) {
+    const owner = aliases.get(dotted[1].toLowerCase())
+    return owner
+      ? columnsOf(owner).filter((item) =>
+          item.label.toLowerCase().startsWith(prefix)
+        )
+      : []
+  }
+
+  const keywords: Completion[] = SQL_WORDS.filter(
+    (name) => !name.includes(" ")
+  ).map((name) => ({ label: name, kind: "keyword" }))
+  const tableItems: Completion[] = [...vocabulary.tables.keys()].map(
+    (name) => ({ label: name, kind: "table" })
+  )
+  const columnItems: Completion[] = [
+    ...[...tables].flatMap(columnsOf),
+    ...[...vocabulary.columns].map((name) => ({
+      label: name,
+      kind: "column" as const,
+    })),
+  ]
+
+  const context = lastKeyword(before)
+  const pool = TABLES_AFTER.has(context)
+    ? [...tableItems, ...keywords]
+    : COLUMNS_AFTER.has(context)
+      ? [...columnItems, ...tableItems, ...keywords]
+      : [...keywords, ...tableItems, ...columnItems]
+
+  const seen = new Set<string>()
+  const items: Completion[] = []
+
+  for (const item of pool) {
+    const key = item.label.toLowerCase()
+
+    if (seen.has(key) || !key.startsWith(prefix)) {
+      continue
+    }
+
+    seen.add(key)
+    items.push(item)
+
+    if (items.length >= 8) {
+      break
+    }
+  }
+
+  return items
 }
+
+/** What the panel can ask the editor to do from outside. */
+export type EditorApi = {
+  insert: (text: string) => void
+  focus: () => void
+}
+
+const EDITOR_HEIGHT = 176
+
+const THEME = EditorView.theme({
+  "&": {
+    height: `${EDITOR_HEIGHT}px`,
+    backgroundColor: "transparent",
+    color: "var(--foreground)",
+    fontSize: "13px",
+  },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": {
+    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, monospace)",
+    lineHeight: "1.55",
+    overflow: "auto",
+  },
+  ".cm-content": { padding: "10px 0" },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    color: "var(--muted-foreground)",
+    border: "none",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "color-mix(in oklab, var(--muted) 45%, transparent)",
+  },
+  ".cm-activeLineGutter": { backgroundColor: "transparent" },
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
+    backgroundColor: "color-mix(in oklab, var(--primary) 22%, transparent)",
+  },
+  ".cm-cursor": { borderLeftColor: "var(--foreground)" },
+  ".cm-tooltip": {
+    backgroundColor: "var(--popover)",
+    color: "var(--popover-foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "8px",
+    overflow: "hidden",
+    boxShadow: "0 8px 24px -12px rgb(0 0 0 / 0.4)",
+  },
+  ".cm-tooltip-autocomplete ul li": {
+    padding: "4px 8px",
+    fontFamily: "var(--font-mono, ui-monospace, monospace)",
+    fontSize: "12px",
+  },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": {
+    backgroundColor: "var(--accent)",
+    color: "var(--accent-foreground)",
+  },
+  ".cm-completionDetail": {
+    color: "var(--muted-foreground)",
+    fontStyle: "normal",
+    marginLeft: "8px",
+  },
+})
 
 export function SqlEditor({
   value,
   onChange,
-  onKeyDown,
-  onKeyUp,
-  onClick,
+  onRun,
   vocabulary,
-  placeholder,
-  textareaRef,
+  placeholder: hint = "SELECT * FROM …",
+  ref,
   className,
 }: {
   value: string
-  onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
-  onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void
-  onKeyUp?: (event: KeyboardEvent<HTMLTextAreaElement>) => void
-  onClick?: (event: React.MouseEvent<HTMLTextAreaElement>) => void
+  onChange: (value: string) => void
+  onRun?: () => void
   vocabulary: SqlVocabulary
   placeholder?: string
-  textareaRef?: RefObject<HTMLTextAreaElement | null>
+  ref?: Ref<EditorApi>
   className?: string
 }) {
-  const pre = useRef<HTMLPreElement>(null)
-  const tokens = useMemo(() => tokenizeSql(value, vocabulary), [value, vocabulary])
+  const host = useRef<HTMLDivElement>(null)
+  const view = useRef<EditorView | null>(null)
+  const compartment = useRef<Compartment | null>(null)
+  const live = useRef({ onChange, onRun, vocabulary })
+
+  // The editor keeps running with the latest callbacks and schema.
+  useEffect(() => {
+    live.current = { onChange, onRun, vocabulary }
+  })
+
+  useImperativeHandle(
+    ref ?? undefined,
+    () => ({
+      insert: (text: string) => {
+        const current = view.current
+        if (!current) {
+          return
+        }
+        const { from, to } = current.state.selection.main
+        current.dispatch({
+          changes: { from, to, insert: text },
+          selection: { anchor: from + text.length },
+        })
+        current.focus()
+      },
+      focus: () => view.current?.focus(),
+    }),
+    []
+  )
+
+  useEffect(() => {
+    if (!host.current) {
+      return
+    }
+
+    const schema = new Compartment()
+    compartment.current = schema
+
+    const schemaExtension = () =>
+      sql({
+        dialect: PostgreSQL,
+        schema: Object.fromEntries([
+          ...live.current.vocabulary.tables.entries(),
+        ]),
+      })
+
+    const completions = (context: CompletionContext): CompletionResult | null => {
+      const doc = context.state.doc.toString()
+      const word = wordAt(doc, context.pos)
+
+      if (!context.explicit && word.length === 0) {
+        return null
+      }
+
+      const items = completeSql(doc, context.pos, live.current.vocabulary)
+
+      if (items.length === 0) {
+        return null
+      }
+
+      return {
+        from: context.pos - word.length,
+        options: items.map((item) => ({
+          label: item.label,
+          detail: item.detail,
+          type:
+            item.kind === "table"
+              ? "type"
+              : item.kind === "column"
+                ? "property"
+                : "keyword",
+        })),
+        validFor: /^[A-Za-z0-9_]*$/,
+      }
+    }
+
+    const state = EditorState.create({
+      doc: value,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        history(),
+        drawSelection(),
+        dropCursor(),
+        EditorState.allowMultipleSelections.of(true),
+        indentOnInput(),
+        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        bracketMatching(),
+        closeBrackets(),
+        rectangularSelection(),
+        crosshairCursor(),
+        highlightActiveLine(),
+        highlightSelectionMatches(),
+        foldGutter(),
+        keymap.of([
+          ...closeBracketsKeymap,
+          ...defaultKeymap,
+          ...searchKeymap,
+          ...historyKeymap,
+          ...completionKeymap,
+          ...foldKeymap,
+          {
+            key: "Mod-Enter",
+            run: () => {
+              live.current.onRun?.()
+              return true
+            },
+          },
+        ]),
+        Prec.highest(autocompletion({ override: [completions] })),
+        schema.of(schemaExtension()),
+        placeholder(hint),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            live.current.onChange(update.state.doc.toString())
+          }
+        }),
+        THEME,
+      ],
+    })
+
+    const instance = new EditorView({ state, parent: host.current })
+    view.current = instance
+
+    return () => {
+      instance.destroy()
+      view.current = null
+    }
+    // Mount once: the document, callbacks and schema are synced by the
+    // effects above and below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const current = view.current
+    const schema = compartment.current
+
+    if (!current || !schema) {
+      return
+    }
+
+    current.dispatch({
+      effects: schema.reconfigure(
+        sql({
+          dialect: PostgreSQL,
+          schema: Object.fromEntries([...vocabulary.tables.entries()]),
+        })
+      ),
+    })
+  }, [vocabulary])
+
+  useEffect(() => {
+    const current = view.current
+    if (!current) {
+      return
+    }
+
+    const text = current.state.doc.toString()
+    if (text !== value) {
+      current.dispatch({
+        changes: { from: 0, to: text.length, insert: value },
+      })
+    }
+  }, [value])
 
   return (
     <div
+      ref={host}
       className={cn(
-        "relative h-44 overflow-hidden rounded-lg border bg-background font-mono text-xs shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30",
+        "overflow-hidden rounded-lg border bg-background shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30",
         className
       )}
-    >
-      <pre
-        ref={pre}
-        aria-hidden="true"
-        className="pointer-events-none m-0 h-full w-full overflow-hidden p-3 leading-5 break-words whitespace-pre-wrap"
-      >
-        {tokens.map((token, index) =>
-          token.kind === "plain" || token.kind === "punctuation" ? (
-            token.text
-          ) : (
-            <span key={index} className={TOKEN_COLORS[token.kind]}>
-              {token.text}
-            </span>
-          )
-        )}
-        {"\n"}
-      </pre>
-      <textarea
-        ref={textareaRef}
-        value={value}
-        spellCheck={false}
-        placeholder={placeholder}
-        className="absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent p-3 leading-5 break-words whitespace-pre-wrap text-transparent caret-foreground outline-none [scrollbar-width:none] selection:bg-sky-500/25 placeholder:text-muted-foreground/60 [&::-webkit-scrollbar]:hidden"
-        onChange={onChange}
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onClick={onClick}
-        onScroll={(event) => {
-          if (pre.current) {
-            pre.current.scrollTop = event.currentTarget.scrollTop
-            pre.current.scrollLeft = event.currentTarget.scrollLeft
-          }
-        }}
-      />
-    </div>
+    />
   )
 }

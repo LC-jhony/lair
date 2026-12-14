@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
 } from "react"
 import {
   DatabaseIcon,
@@ -19,7 +18,7 @@ import { cn } from "cn"
 
 import { ErdDiagram } from "@/components/database/erd-diagram"
 import { ResultTable } from "@/components/database/result-table"
-import { SqlEditor, SQL_WORDS } from "@/components/database/sql-editor"
+import { SqlEditor, type EditorApi } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -58,11 +57,6 @@ function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
-function wordBefore(value: string, caret: number) {
-  const match = value.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/)
-  return match?.[0] ?? ""
-}
-
 type Mode = "editor" | "erd"
 
 export function DatabasePanel() {
@@ -76,12 +70,10 @@ export function DatabasePanel() {
   const [tables, setTables] = useState<DatabaseTable[]>([])
   const [mode, setMode] = useState<Mode>("editor")
   const [sql, setSql] = useState("SELECT * FROM ")
-  const [caret, setCaret] = useState(14)
-  const [highlighted, setHighlighted] = useState(0)
   const [result, setResult] = useState<QueryResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const editor = useRef<HTMLTextAreaElement>(null)
+  const editor = useRef<EditorApi | null>(null)
 
   const connection =
     connections.find((entry) => entry.id === selected) ?? connections[0]
@@ -143,23 +135,14 @@ export function DatabasePanel() {
     })()
   }, [connection, database])
 
-  const vocabulary = useMemo(() => {
-    const words = new Set<string>(SQL_WORDS)
-
-    for (const table of tables) {
-      words.add(table.name)
-
-      for (const column of table.columns) {
-        words.add(column.name)
-      }
-    }
-
-    return [...words]
-  }, [tables])
-
   const tokenVocabulary = useMemo(
     () => ({
-      tables: new Set(tables.map((table) => table.name.toLowerCase())),
+      tables: new Map(
+        tables.map((table) => [
+          table.name.toLowerCase(),
+          table.columns.map((column) => column.name),
+        ])
+      ),
       columns: new Set(
         tables.flatMap((table) =>
           table.columns.map((column) => column.name.toLowerCase())
@@ -169,68 +152,6 @@ export function DatabasePanel() {
     [tables]
   )
 
-  const word = wordBefore(sql, caret)
-  const suggestions = useMemo(() => {
-    if (!word) {
-      return []
-    }
-
-    const lower = word.toLowerCase()
-
-    return vocabulary
-      .filter(
-        (entry) =>
-          entry.toLowerCase().startsWith(lower) && entry.toLowerCase() !== lower
-      )
-      .slice(0, 8)
-  }, [vocabulary, word])
-
-  useEffect(() => {
-    setHighlighted(0)
-  }, [word])
-
-  function insert(value: string) {
-    const start = caret - word.length
-    const next = sql.slice(0, start) + value + sql.slice(caret)
-    const position = start + value.length
-
-    setSql(next)
-    setCaret(position)
-
-    requestAnimationFrame(() => {
-      const element = editor.current
-
-      if (element) {
-        element.focus()
-        element.setSelectionRange(position, position)
-      }
-    })
-  }
-
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-      event.preventDefault()
-      void run()
-      return
-    }
-
-    if (suggestions.length === 0) {
-      return
-    }
-
-    if (event.key === "Tab") {
-      event.preventDefault()
-      insert(suggestions[highlighted] ?? suggestions[0])
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault()
-      setHighlighted((index) => (index + 1) % suggestions.length)
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault()
-      setHighlighted(
-        (index) => (index - 1 + suggestions.length) % suggestions.length
-      )
-    }
-  }
 
   if (!daemonRunning) {
     return (
@@ -532,7 +453,7 @@ export function DatabasePanel() {
                           "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
                           CHIP_TONES[index % CHIP_TONES.length]
                         )}
-                        onClick={() => insert(table.name)}
+                        onClick={() => editor.current?.insert(table.name)}
                       >
                         <Table2Icon className="size-2.5 opacity-70" />
                         {table.name}
@@ -544,43 +465,13 @@ export function DatabasePanel() {
               ) : null}
 
               <SqlEditor
-                textareaRef={editor}
+                ref={editor}
                 value={sql}
                 vocabulary={tokenVocabulary}
                 placeholder="SELECT * FROM …"
-                onChange={(event) => {
-                  setSql(event.target.value)
-                  setCaret(event.target.selectionStart ?? 0)
-                }}
-                onKeyDown={onKeyDown}
-                onKeyUp={(event) =>
-                  setCaret(event.currentTarget.selectionStart ?? 0)
-                }
-                onClick={(event) =>
-                  setCaret(event.currentTarget.selectionStart ?? 0)
-                }
+                onChange={setSql}
+                onRun={() => void run()}
               />
-
-              {suggestions.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {suggestions.map((suggestion, index) => (
-                    <button
-                      key={suggestion}
-                      className={cn(
-                        "rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors hover:bg-accent",
-                        index === highlighted &&
-                          "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                      )}
-                      onClick={() => insert(suggestion)}
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
-                  <span className="self-center text-[10px] text-muted-foreground">
-                    {t("database.tab_complete")}
-                  </span>
-                </div>
-              ) : null}
 
               {result ? <ResultTable result={result} /> : null}
             </div>

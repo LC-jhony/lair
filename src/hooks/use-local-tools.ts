@@ -579,11 +579,13 @@ export function useAppVersions() {
     return mock
   }
 
+  // Nothing version-shaped until the backend answers: a placeholder beats a
+  // stale number from the mock data.
   return {
-    lair: live?.lair ?? mock.lair,
-    daemon: live ? "embedded" : mock.daemon,
-    php: live?.php ?? "None",
-    node: live?.node ?? "None",
-    tauri: live?.tauri ?? mock.tauri,
+    lair: live?.lair ?? "…",
+    daemon: live ? "embedded" : "…",
+    php: live?.php ?? "…",
+    node: live?.node ?? "…",
+    tauri: live?.tauri ?? "…",
   }
 }

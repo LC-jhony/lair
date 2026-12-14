@@ -423,8 +423,8 @@ export function createInitialState(): LairState {
       },
     ],
     versions: {
-      lair: "1.0.0",
-      daemon: "1.0.0",
+      lair: __APP_VERSION__,
+      daemon: __APP_VERSION__,
       php: "8.4.7",
       node: "22.14.0",
       tauri: "2.9.1",

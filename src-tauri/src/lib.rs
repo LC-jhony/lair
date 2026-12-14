@@ -6,6 +6,8 @@ mod database;
 mod debugger;
 mod dumps;
 mod logs;
+#[cfg(target_os = "linux")]
+mod linux;
 mod mail;
 mod server;
 mod services;
@@ -75,6 +77,10 @@ fn external_navigation_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything creates the webview: WebKitGTK needs this on Wayland.
+    #[cfg(target_os = "linux")]
+    linux::tune_webkit_environment();
+
     tauri::Builder::default()
         // First: a second launch focuses the running window instead of
         // opening another process (two webviews share WebKit's cache and

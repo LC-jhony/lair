@@ -19,6 +19,7 @@ import { cn } from "cn"
 
 import { ErdDiagram } from "@/components/database/erd-diagram"
 import { ResultTable } from "@/components/database/result-table"
+import { SchemaDesigner } from "@/components/database/schema-designer"
 import { SchemaTree } from "@/components/database/schema-tree"
 import { SqlEditor, type EditorApi } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
@@ -70,7 +71,7 @@ function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
-type Mode = "editor" | "erd"
+type Mode = "editor" | "erd" | "schema"
 
 export function DatabasePanel() {
   const t = useT()
@@ -291,6 +292,26 @@ export function DatabasePanel() {
     }
   }
 
+  async function addColumn(statement: string) {
+    if (!connection) {
+      return
+    }
+
+    setBusy(true)
+
+    try {
+      await runDatabaseQuery(connection.id, database, statement)
+      toast.success(t("database.add_column_done"))
+      setTables(await databaseTables(connection.id, database))
+    } catch (cause) {
+      toast.error(t("database.add_column_failed"), {
+        description: errorText(cause),
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <PanelHeader
@@ -443,7 +464,7 @@ export function DatabasePanel() {
           }
           action={
             <div className="flex items-center gap-1">
-              {(["editor", "erd"] as const).map((entry) => (
+              {(["editor", "erd", "schema"] as const).map((entry) => (
                 <Button
                   key={entry}
                   size="sm"
@@ -453,7 +474,9 @@ export function DatabasePanel() {
                     mode === entry &&
                       (entry === "editor"
                         ? "border-sky-500/40 bg-sky-500/15 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                        : "border-violet-500/40 bg-violet-500/15 text-violet-700 hover:bg-violet-500/20 dark:text-violet-300")
+                        : entry === "erd"
+                          ? "border-violet-500/40 bg-violet-500/15 text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                          : "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300")
                   )}
                   onClick={() => setMode(entry)}
                 >
@@ -558,14 +581,23 @@ export function DatabasePanel() {
 
               {result ? <ResultTable result={result} elapsedMs={elapsed} /> : null}
             </div>
-          ) : tables.length === 0 ? (
-            <EmptyState
-              icon={<Table2Icon className="size-6" />}
-              title={t("database.no_tables")}
-              description={t("database.no_tables_desc")}
-            />
+          ) : mode === "erd" ? (
+            tables.length === 0 ? (
+              <EmptyState
+                icon={<Table2Icon className="size-6" />}
+                title={t("database.no_tables")}
+                description={t("database.no_tables_desc")}
+              />
+            ) : (
+              <ErdDiagram tables={tables} />
+            )
           ) : (
-            <ErdDiagram tables={tables} />
+            <SchemaDesigner
+              tables={tables}
+              engine={connection?.engine ?? ""}
+              busy={busy}
+              onExecute={(statement) => void addColumn(statement)}
+            />
           )}
         </SettingsSection>
       </div>

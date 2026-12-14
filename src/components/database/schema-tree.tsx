@@ -19,10 +19,13 @@ export function SchemaTree({
   tables,
   onInsert,
   mongo = false,
+  bare = false,
 }: {
   tables: DatabaseTable[]
   onInsert: (text: string) => void
   mongo?: boolean
+  /** Without its own card and header, to live inside a settings section. */
+  bare?: boolean
 }) {
   const t = useT()
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -31,17 +34,7 @@ export function SchemaTree({
     [tables]
   )
 
-  return (
-    <div className="flex max-h-56 flex-col overflow-hidden rounded-lg border bg-muted/20">
-      <div className="flex items-center gap-1.5 border-b bg-muted/40 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">
-        <Table2Icon className="size-3.5" />
-        {t("database.tables")}
-        <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
-          {tables.length}
-        </span>
-      </div>
-      <div className="overflow-y-auto">
-        {sorted.map((table) => {
+  const rows = sorted.map((table) => {
           const expanded = open[table.name] ?? false
 
           return (
@@ -111,8 +104,22 @@ export function SchemaTree({
               ) : null}
             </div>
           )
-        })}
+        })
+
+  if (bare) {
+    return <div className="max-h-56 overflow-y-auto">{rows}</div>
+  }
+
+  return (
+    <div className="flex max-h-56 flex-col overflow-hidden rounded-lg border bg-muted/20">
+      <div className="flex items-center gap-1.5 border-b bg-muted/40 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">
+        <Table2Icon className="size-3.5" />
+        {t("database.tables")}
+        <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
+          {tables.length}
+        </span>
       </div>
+      <div className="overflow-y-auto">{rows}</div>
     </div>
   )
 }

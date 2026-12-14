@@ -6,13 +6,20 @@ import {
   useState,
 } from "react"
 import {
+  Code2Icon,
+  Columns3Icon,
+  CylinderIcon,
   DatabaseIcon,
   HistoryIcon,
+  LeafIcon,
+  NetworkIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  ServerIcon,
   Table2Icon,
   Trash2Icon,
+  type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "cn"
@@ -53,6 +60,13 @@ import {
   SettingsSection,
   StatusDot,
 } from "../components/settings-primitives"
+
+const ENGINE_ICONS: Record<string, LucideIcon> = {
+  postgres: DatabaseIcon,
+  mysql: CylinderIcon,
+  mariadb: ServerIcon,
+  mongodb: LeafIcon,
+}
 
 const HISTORY_KEY = "lair.sql.history"
 
@@ -345,26 +359,41 @@ export function DatabasePanel() {
           contentClassName="p-1.5"
         >
           <div className="flex flex-col gap-0.5">
-            {availableConnections.map((entry) => (
-              <button
-                key={entry.id}
-                onClick={() => setSelected(entry.id)}
-                className={cn(
-                  "flex items-center gap-2 rounded-md px-2 py-1.5 text-left",
-                  entry.id === connection?.id ? "bg-muted" : "hover:bg-muted/60"
-                )}
-              >
-                <StatusDot tone={entry.running ? "success" : "muted"} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">
-                    {entry.name}
+            {availableConnections.map((entry) => {
+              const Icon = ENGINE_ICONS[entry.engine] ?? DatabaseIcon
+              const active = entry.id === connection?.id
+
+              return (
+                <button
+                  key={entry.id}
+                  onClick={() => setSelected(entry.id)}
+                  className={cn(
+                    "group flex items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors",
+                    active ? "bg-muted" : "hover:bg-muted/60"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-7 shrink-0 items-center justify-center rounded-md border transition-colors",
+                      active
+                        ? "border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300"
+                        : "border-transparent text-muted-foreground group-hover:border-border"
+                    )}
+                  >
+                    <Icon className="size-3.5" />
                   </span>
-                  <span className="block truncate font-mono text-[10px] text-muted-foreground">
-                    {entry.host}:{entry.port}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">
+                      {entry.name}
+                    </span>
+                    <span className="block truncate font-mono text-[10px] text-muted-foreground">
+                      {entry.host}:{entry.port}
+                    </span>
                   </span>
-                </span>
-              </button>
-            ))}
+                  <StatusDot tone={entry.running ? "success" : "muted"} />
+                </button>
+              )
+            })}
             {availableConnections.length === 0 ? (
               <p className="px-2 py-3 text-center text-xs text-muted-foreground">
                 {t("database.no_services")}
@@ -372,6 +401,21 @@ export function DatabasePanel() {
             ) : null}
           </div>
         </SettingsSection>
+
+        {tables.length > 0 ? (
+          <SettingsSection
+            title={t("database.tables")}
+            description={database || undefined}
+            contentClassName="p-1.5"
+          >
+            <SchemaTree
+              bare
+              tables={tables}
+              mongo={connection?.engine === "mongodb"}
+              onInsert={(text) => editor.current?.insert(text)}
+            />
+          </SettingsSection>
+        ) : null}
 
         <SettingsSection
           title={t("database.databases")}
@@ -480,6 +524,13 @@ export function DatabasePanel() {
                   )}
                   onClick={() => setMode(entry)}
                 >
+                  {entry === "editor" ? (
+                    <Code2Icon />
+                  ) : entry === "erd" ? (
+                    <NetworkIcon />
+                  ) : (
+                    <Columns3Icon />
+                  )}
                   {entry}
                 </Button>
               ))}
@@ -533,14 +584,6 @@ export function DatabasePanel() {
 
           {mode === "editor" ? (
             <div className="flex flex-col gap-3">
-              {tables.length > 0 ? (
-                <SchemaTree
-                  tables={tables}
-                  mongo={connection?.engine === "mongodb"}
-                  onInsert={(text) => editor.current?.insert(text)}
-                />
-              ) : null}
-
               <SqlEditor
                 ref={editor}
                 value={sql}

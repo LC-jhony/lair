@@ -141,9 +141,15 @@ async fn run(program: &Path, args: &[String]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-fn client(dir: &Path, names: &[&str]) -> Result<PathBuf, String> {
+fn client(dir: &Path, data_dir: &Path, names: &[&str]) -> Result<PathBuf, String> {
     for name in names {
         if let Some(found) = services::find_binary(dir, name) {
+            return Ok(found);
+        }
+
+        // Clients installed with Lair's npm (mongosh) live in its Node runtime.
+        if let Some(found) = services::find_binary(&data_dir.join("runtimes").join("node"), name)
+        {
             return Ok(found);
         }
 
@@ -198,7 +204,7 @@ pub async fn list(
 
     let text = match id {
         "postgres" => {
-            let psql = client(&dir, &["psql"])?;
+            let psql = client(&dir, data_dir, &["psql"])?;
             run(
                 &psql,
                 &[
@@ -221,7 +227,7 @@ pub async fn list(
             .await?
         }
         "mysql" | "mariadb" => {
-            let mysql = client(&dir, &["mysql"])?;
+            let mysql = client(&dir, data_dir, &["mysql"])?;
             run(
                 &mysql,
                 &[
@@ -239,7 +245,7 @@ pub async fn list(
             .await?
         }
         "mongodb" => {
-            let shell = client(&dir, &["mongosh", "mongo"])?;
+            let shell = client(&dir, data_dir, &["mongosh", "mongo"])?;
             run(
                 &shell,
                 &[
@@ -281,7 +287,7 @@ pub async fn create(
 
     match id {
         "postgres" => {
-            let psql = client(&dir, &["psql"])?;
+            let psql = client(&dir, data_dir, &["psql"])?;
             run(
                 &psql,
                 &[
@@ -301,7 +307,7 @@ pub async fn create(
             .await?;
         }
         "mysql" | "mariadb" => {
-            let mysql = client(&dir, &["mysql"])?;
+            let mysql = client(&dir, data_dir, &["mysql"])?;
             run(
                 &mysql,
                 &[
@@ -338,7 +344,7 @@ pub async fn drop(
 
     match id {
         "postgres" => {
-            let psql = client(&dir, &["psql"])?;
+            let psql = client(&dir, data_dir, &["psql"])?;
             run(
                 &psql,
                 &[
@@ -358,7 +364,7 @@ pub async fn drop(
             .await?;
         }
         "mysql" | "mariadb" => {
-            let mysql = client(&dir, &["mysql"])?;
+            let mysql = client(&dir, data_dir, &["mysql"])?;
             run(
                 &mysql,
                 &[
@@ -423,7 +429,7 @@ pub async fn query(
 
     match id {
         "postgres" => {
-            let psql = client(&dir, &["psql"])?;
+            let psql = client(&dir, data_dir, &["psql"])?;
             let text = run(
                 &psql,
                 &[
@@ -465,7 +471,7 @@ pub async fn query(
             }
         }
         "mysql" | "mariadb" => {
-            let mysql = client(&dir, &["mysql"])?;
+            let mysql = client(&dir, data_dir, &["mysql"])?;
             let mut args: Vec<String> = vec![
                 "-h".into(),
                 "127.0.0.1".into(),
@@ -519,7 +525,7 @@ pub async fn tables(
 
     let (columns_text, keys_text, refs_text) = match id {
         "postgres" => {
-            let psql = client(&dir, &["psql"])?;
+            let psql = client(&dir, data_dir, &["psql"])?;
             let base = |sql: &str| -> Vec<String> {
                 vec![
                     "-h".into(),
@@ -551,7 +557,7 @@ pub async fn tables(
             (columns, keys, refs)
         }
         "mysql" | "mariadb" => {
-            let mysql = client(&dir, &["mysql"])?;
+            let mysql = client(&dir, data_dir, &["mysql"])?;
             let base = |sql: &str| -> Vec<String> {
                 vec![
                     "-h".into(),

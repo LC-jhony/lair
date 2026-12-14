@@ -27,7 +27,6 @@ import { cn } from "cn"
 import { ErdDiagram } from "@/components/database/erd-diagram"
 import { ResultTable } from "@/components/database/result-table"
 import { SchemaDesigner } from "@/components/database/schema-designer"
-import { SchemaTree } from "@/components/database/schema-tree"
 import { SqlEditor, type EditorApi } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
 import {
@@ -401,21 +400,6 @@ export function DatabasePanel() {
             ) : null}
           </div>
         </SettingsSection>
-
-        {tables.length > 0 ? (
-          <SettingsSection
-            title={t("database.tables")}
-            description={database || undefined}
-            contentClassName="p-1.5"
-          >
-            <SchemaTree
-              bare
-              tables={tables}
-              mongo={connection?.engine === "mongodb"}
-              onInsert={(text) => editor.current?.insert(text)}
-            />
-          </SettingsSection>
-        ) : null}
 
         <SettingsSection
           title={t("database.databases")}

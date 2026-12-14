@@ -25,11 +25,15 @@ the server keeps running.
   editor per version.
 - **Terminal shims** - `php`, `composer`, `node`, `npm`, `npx`, `frankenphp`
   and `laravel` point at the managed versions from any terminal.
-- **Services** - PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey,
-  Meilisearch, Typesense and RustFS with their ports and data directories.
-- **Developer tools** - mail catcher (SMTP), dumps collector, Xdebug debugger,
-  logs viewer and a database panel that lists connections, tables and runs
-  queries.
+- **Services** - PostgreSQL, MySQL, MariaDB, MongoDB, Valkey, Meilisearch,
+  Typesense and RustFS (plus Redis where the channel publishes a build) with
+  their ports and data directories. The ones marked running come back when Lair
+  starts and stop with it.
+- **Developer tools** - mail catcher (SMTP), a `dump()`/`dd()` collector fed by
+  the served sites, an Xdebug debugger (when the managed PHP has Xdebug), a logs
+  viewer and a database IDE: CodeMirror editor with schema-aware completion,
+  paginated and sortable results with CSV export, an entity-relationship
+  diagram with draggable tables and a designer that adds columns without SQL.
 - **Background app** - tray icon with the site list (each one opens in the
   browser), quick panels, restart and quit; single instance; open at login on
   Linux.
@@ -99,7 +103,7 @@ once a site exists.
 │   │   ├── dashboard/         # Dashboard views
 │   │   ├── settings/          # Settings shell, sidebar, nav and panels
 │   │   └── welcome/           # First-run setup dialog
-│   ├── components/            # App components (logo, tray status menu, …) and ui/
+│   ├── components/            # App components (database IDE, logo, tray status menu, …) and ui/
 │   ├── hooks/                 # Hooks bridging to Tauri commands
 │   └── lib/
 │       ├── i18n/              # English/Spanish dictionaries
@@ -142,10 +146,12 @@ server.
 2. `server::caddyfile` renders one Caddy block per site: HTTPS with the site's
    certificate, `php_fastcgi` to the PHP version's Unix socket, `file_server`,
    and an HTTP redirect block.
-3. `server::start` launches the DNS responder (port 53, or a free port),
-   one PHP-FPM master per PHP version, and Caddy on ports 80/443. On Linux it
-   first runs the privileged step (`setcap cap_net_bind_service` on the Caddy
-   binary plus a systemd-resolved drop-in for the local TLD) through polkit.
+3. `server::start` launches the DNS responder (port 53, or the port
+   systemd-resolved already points at), one PHP-FPM master per PHP version
+   (each started with its runtime's `php.ini` and a prepended script that
+   captures `dump()`/`dd()`), and Caddy on ports 80/443. On Linux it first runs
+   the privileged step (`setcap cap_net_bind_service` on the Caddy binary plus a
+   systemd-resolved drop-in for the local TLD) through polkit.
 
 ### Data and files
 
@@ -155,17 +161,22 @@ server.
 | `~/.local/share/lair/settings.json` | App settings (language, domain, login item…) |
 | `~/.local/share/lair/sites.json` | Site registry |
 | `~/.local/share/lair/runtimes/` | Installed PHP/Node/FrankenPHP versions, `default` markers |
+| `~/.local/share/lair/services/` | Installed service packages (databases, caches…) |
+| `~/.local/share/lair/services-data/` | Their data directories |
+| `~/.local/share/lair/config/<kind>/<version>/php.ini` | Per-runtime PHP configuration |
 | `~/.local/share/lair/cache/binaries/` | Downloaded manifests and archives |
 | `~/.local/share/lair/certs/` | Lair's CA and the per-site certificates |
 | `~/.local/share/lair/server/` | Caddyfile, Caddy storage and logs |
 | `~/.local/share/lair/run/` | PHP-FPM sockets and pid files |
 | `~/.local/share/lair/mail/` | Captured mail |
+| `~/.local/share/lair/dumps/` | Captured `dump()`/`dd()` entries |
+| `~/.local/share/lair/debugger.json` | Debugger port, IDE and breakpoints |
 | `~/.local/share/com.jhony.lair/logs/lair.log` | App log |
 
 ## Testing and quality
 
 ```bash
-cd src-tauri && cargo test    # Rust unit tests (server, DNS, sites, autostart…)
+cd src-tauri && cargo test    # Rust unit tests (server, DNS, sites, databases, dumps…)
 bun run typecheck            # tsc for both projects
 bun run lint                 # ESLint
 bun run build                # the production frontend build

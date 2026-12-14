@@ -348,11 +348,13 @@ export function DatabasePanel() {
       ) : null}
 
       <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
+        {/* The left stack is independent of the editor's height: a tall
+            result or diagram no longer pushes these cards around. */}
+        <div className="flex flex-col gap-4">
         <SettingsSection
           title={t("database.connections")}
           description={t("database.connections_desc")}
           contentClassName="p-1.5"
-          className="order-2 xl:col-start-1 xl:row-start-2"
         >
           <div className="flex flex-col gap-0.5">
             {availableConnections.map((entry) => (
@@ -389,7 +391,6 @@ export function DatabasePanel() {
             connection ? `${connection.name} · ${connection.user}` : undefined
           }
           contentClassName="p-1.5"
-          className="order-1 xl:col-start-1 xl:row-start-1"
           action={
             <Button
               size="icon-sm"
@@ -464,6 +465,7 @@ export function DatabasePanel() {
             </p>
           ) : null}
         </SettingsSection>
+        </div>
 
         <SettingsSection
           title={database || t("database.query")}
@@ -472,7 +474,6 @@ export function DatabasePanel() {
               ? `${connection.name} · ${connection.host}:${connection.port}`
               : undefined
           }
-          className="order-3 xl:col-start-2 xl:row-span-2 xl:row-start-1"
           action={
             <div className="flex items-center gap-1">
               {(["editor", "erd"] as const).map((entry) => (

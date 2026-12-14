@@ -126,6 +126,8 @@ export function useSites() {
         toast.error("Could not save the site", {
           description: siteError(cause),
         })
+        // The backend keeps the previous configuration: show what it kept.
+        await refresh()
       }
     },
     [refresh, updateMockSite]

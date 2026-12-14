@@ -213,9 +213,29 @@ async fn serve_dns(
     }
 }
 
-/// Binds the DNS server: the usual port, or any free one when Flock holds it
-/// (the resolved drop-in points at the real port).
+/// The DNS port systemd-resolved already points at, from Lair's drop-in.
+fn dns_port_from_conf(text: &str) -> Option<u16> {
+    text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("DNS=127.0.0.1:")
+            .and_then(|port| port.trim().parse().ok())
+    })
+}
+
+/// Binds the DNS server: the usual port, or the one systemd-resolved already
+/// points at when something else holds 53. Keeping that port matters: a new
+/// random one would make the administrator step ask for the password again.
 async fn bind_dns() -> Result<tokio::net::UdpSocket, String> {
+    let configured = std::fs::read_to_string("/etc/systemd/resolved.conf.d/lair.conf")
+        .ok()
+        .and_then(|text| dns_port_from_conf(&text));
+
+    if let Some(port) = configured {
+        if let Ok(socket) = tokio::net::UdpSocket::bind(("127.0.0.1", port)).await {
+            return Ok(socket);
+        }
+    }
+
     match tokio::net::UdpSocket::bind(("127.0.0.1", DNS_PORT)).await {
         Ok(socket) => Ok(socket),
         Err(_) => tokio::net::UdpSocket::bind(("127.0.0.1", 0))
@@ -540,5 +560,14 @@ mod tests {
         assert!(text.contains("[lair]"));
         assert!(text.contains("listen = /data/run/fpm-8.4.7.sock"));
         assert!(text.contains("daemonize = no"));
+    }
+
+    #[test]
+    fn reads_the_dns_port_resolved_points_at() {
+        let conf = "# Managed by Lair\n[Resolve]\nDNS=127.0.0.1:39027\nDomains=~test\n";
+        assert_eq!(dns_port_from_conf(conf), Some(39027));
+        assert_eq!(dns_port_from_conf("DNS=127.0.0.1:53\n"), Some(53));
+        assert_eq!(dns_port_from_conf("[Resolve]\nDomains=~test\n"), None);
+        assert_eq!(dns_port_from_conf("DNS=8.8.8.8\n"), None);
     }
 }

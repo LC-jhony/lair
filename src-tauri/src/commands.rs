@@ -981,12 +981,18 @@ pub async fn service_set_port(
 
 #[tauri::command]
 pub async fn service_start(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let kind = services::kind(&id).ok_or_else(|| format!("unknown service {id:?}"))?;
+    start_service(&state, &id).await
+}
+
+/// Starts one service and records it as the desired state. Shared by the
+/// `service_start` command and the startup that follows a previous run.
+pub async fn start_service(state: &AppState, id: &str) -> Result<(), String> {
+    let kind = services::kind(id).ok_or_else(|| format!("unknown service {id:?}"))?;
 
     let (version, port) = {
         let registry = state.services.lock().await;
         let version = registry
-            .get(&id)
+            .get(id)
             .map(|entry| entry.version.clone())
             .filter(|version| !version.is_empty())
             .ok_or_else(|| format!("install {} first", kind.name))?;

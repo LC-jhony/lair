@@ -224,6 +224,27 @@ pub fn run() {
                 }
             });
 
+            // `running` is the desired state: bring back the services that
+            // were on when Lair last quit. The supervisor starts empty.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+                let wanted: Vec<String> = {
+                    let registry = state.services.lock().await;
+                    registry
+                        .iter()
+                        .filter(|(_, entry)| entry.running)
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                };
+
+                for id in wanted {
+                    if let Err(error) = commands::start_service(&state, &id).await {
+                        log::warn!("service {id} did not start: {error}");
+                    }
+                }
+            });
+
             // The web server is part of the app, not something to switch on:
             // bring up FPM, Caddy and DNS as soon as Lair starts. Failures
             // (no sites yet, runtimes missing) are retried whenever the site

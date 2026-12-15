@@ -67,6 +67,21 @@ fn yes() -> bool {
     true
 }
 
+impl Site {
+    /// Whether replacing this configuration with `next` changes what the web
+    /// server must serve. Metadata such as Reverb, sharing or Laravel Boost
+    /// does not, so it must not restart the server (and ask for the
+    /// administrator password).
+    pub fn needs_server_reload(&self, next: &Self) -> bool {
+        self.address != next.address
+            || self.path != next.path
+            || self.document_root != next.document_root
+            || self.php_version != next.php_version
+            || self.https != next.https
+            || self.http != next.http
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detected {
@@ -405,6 +420,31 @@ mod tests {
         dir
     }
 
+    fn sample_site() -> Site {
+        Site {
+            id: new_id("site"),
+            name: "acme".into(),
+            path: "/tmp/acme".into(),
+            address: "acme.test".into(),
+            domains: vec!["acme.test".into()],
+            document_root: "public".into(),
+            php_version: "8.5.13".into(),
+            node_version: "26.15.0".into(),
+            served_by: "PHP-FPM".into(),
+            status: "stopped".into(),
+            framework: "Laravel".into(),
+            kind: "php".into(),
+            reverb: false,
+            share: false,
+            share_url: None,
+            laravel_boost: false,
+            worktrees: vec![],
+            proxies: vec![],
+            https: true,
+            http: true,
+        }
+    }
+
     #[test]
     fn detects_the_frameworks_by_their_markers() {
         let cases: Vec<(&str, Vec<(&str, &str)>, &str, &str, &str)> = vec![
@@ -589,32 +629,51 @@ mod tests {
         let data = std::env::temp_dir().join("lair-sites-store-test");
         let _ = fs::remove_dir_all(&data);
 
-        let site = Site {
-            id: new_id("site"),
-            name: "acme".into(),
-            path: "/tmp/acme".into(),
-            address: "acme.test".into(),
-            domains: vec!["acme.test".into()],
-            document_root: "public".into(),
-            php_version: "8.5.13".into(),
-            node_version: "26.15.0".into(),
-            served_by: "PHP-FPM".into(),
-            status: "stopped".into(),
-            framework: "Laravel".into(),
-            kind: "php".into(),
-            reverb: false,
-            share: false,
-            share_url: None,
-            laravel_boost: false,
-            worktrees: vec![],
-            proxies: vec![],
-            https: true,
-            http: true,
-        };
+        let site = sample_site();
 
         save(&data, &[site.clone()]).expect("save");
         assert_eq!(load(&data), vec![site]);
         let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn metadata_changes_do_not_require_a_server_reload() {
+        let site = sample_site();
+
+        let mut metadata = site.clone();
+        metadata.reverb = true;
+        metadata.share = true;
+        metadata.share_url = Some("https://acme-lair.trycloudflare.com".into());
+        metadata.laravel_boost = true;
+        metadata.domains.push("www.acme.test".into());
+        metadata.node_version = "24.0.0".into();
+
+        assert!(!site.needs_server_reload(&metadata));
+    }
+
+    #[test]
+    fn serving_changes_require_a_server_reload() {
+        let site = sample_site();
+
+        let mut address = site.clone();
+        address.address = "other.test".into();
+        assert!(site.needs_server_reload(&address));
+
+        let mut root = site.clone();
+        root.document_root = "www".into();
+        assert!(site.needs_server_reload(&root));
+
+        let mut php = site.clone();
+        php.php_version = "8.4.0".into();
+        assert!(site.needs_server_reload(&php));
+
+        let mut https = site.clone();
+        https.https = false;
+        assert!(site.needs_server_reload(&https));
+
+        let mut http = site.clone();
+        http.http = false;
+        assert!(site.needs_server_reload(&http));
     }
 
     #[test]

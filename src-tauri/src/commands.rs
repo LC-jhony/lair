@@ -663,7 +663,7 @@ pub async fn sites_sync(
 
     // New sites need routes in the running server.
     if !added.is_empty() {
-        reload_server(&app, &state).await;
+        let _ = reload_server(&app, &state).await;
     }
 
     Ok(added)
@@ -738,7 +738,7 @@ pub async fn site_add(
     }
 
     tray::refresh(&app).await;
-    reload_server(&app, &state).await;
+    let _ = reload_server(&app, &state).await;
 
     Ok(site)
 }
@@ -749,18 +749,45 @@ pub async fn site_update(
     state: State<'_, AppState>,
     site: sites::Site,
 ) -> Result<sites::Site, String> {
-    {
+    let previous = {
         let mut list = state.sites.lock().await;
         let slot = list
             .iter_mut()
             .find(|existing| existing.id == site.id)
             .ok_or_else(|| format!("no site with id {}", site.id))?;
+        let previous = slot.clone();
 
         *slot = site.clone();
         sites::save(&state.data_dir, &list)?;
-    }
+
+        previous
+    };
+
     tray::refresh(&app).await;
-    reload_server(&app, &state).await;
+
+    // Only a change the server actually serves restarts it. Toggling Reverb,
+    // sharing or Boost is metadata and must not trigger the administrator
+    // password prompt.
+    if previous.needs_server_reload(&site) {
+        if let Err(error) = reload_server(&app, &state).await {
+            // The reload stopped the old server before the failed start, but
+            // the registry must not keep a change the user could not apply
+            // (for example after cancelling the password prompt).
+            {
+                let mut list = state.sites.lock().await;
+
+                if let Some(slot) = list.iter_mut().find(|existing| existing.id == previous.id) {
+                    *slot = previous;
+                }
+
+                let _ = sites::save(&state.data_dir, &list);
+            }
+            tray::refresh(&app).await;
+
+            return Err(error);
+        }
+    }
+
     Ok(site)
 }
 
@@ -776,7 +803,7 @@ pub async fn site_remove(
         sites::save(&state.data_dir, &list)?;
     }
     tray::refresh(&app).await;
-    reload_server(&app, &state).await;
+    let _ = reload_server(&app, &state).await;
     Ok(())
 }
 
@@ -1856,9 +1883,9 @@ pub async fn server_start(
 }
 
 /// Rebuilds the web server after the site list changed: the running Caddy
-/// keeps the routes it started with. Best effort, serialized so two changes
-/// cannot start two servers.
-pub(crate) async fn reload_server(app: &AppHandle, state: &AppState) {
+/// keeps the routes it started with. Serialized so two changes cannot start
+/// two servers. Returns the start error so callers can undo their change.
+pub(crate) async fn reload_server(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _guard = state.server_ops.lock().await;
     let running = state.server.lock().await.take();
 
@@ -1868,7 +1895,11 @@ pub(crate) async fn reload_server(app: &AppHandle, state: &AppState) {
 
     if let Err(error) = start_server_locked(app, state).await {
         log::info!("server not started: {error}");
+
+        return Err(error);
     }
+
+    Ok(())
 }
 
 #[tauri::command]

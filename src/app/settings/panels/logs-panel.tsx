@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowDownToLineIcon,
   ChevronRightIcon,
+  FileTextIcon,
+  RefreshCwIcon,
   ScrollTextIcon,
   SearchIcon,
   Trash2Icon,
@@ -14,6 +16,7 @@ import { Input } from "@/components/ui/input"
 import { useLogs, type LogView } from "@/hooks/use-local-tools"
 import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
+import type { LogSource } from "@/lib/lair/api"
 import type { LogLevel } from "@/lib/lair/types"
 
 import { StatTile } from "../components/stat-tile"
@@ -60,6 +63,16 @@ function toneOf(level: string): Tone {
 function timeOf(value: string) {
   const match = value.match(/\d{2}:\d{2}:\d{2}/)
   return match ? match[0] : value
+}
+
+/** The backend labels sources as "project · file.log". */
+function projectOf(source: LogSource) {
+  return source.label.split(" · ")[0] || source.label
+}
+
+function fileOf(source: LogSource) {
+  const parts = source.label.split(" · ")
+  return parts.length > 1 ? parts.slice(1).join(" · ") : source.label
 }
 
 function LogRow({
@@ -130,11 +143,12 @@ export function LogsPanel() {
   const t = useT()
   const { daemonRunning, setDaemonRunning } = useDaemon()
   const logs = useLogs()
+  const { reload } = logs
   const [filter, setFilter] = useState<LevelFilter>("all")
   const [query, setQuery] = useState("")
   const [follow, setFollow] = useState(true)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const consoleRef = useRef<HTMLDivElement>(null)
+  const feedRef = useRef<HTMLDivElement>(null)
 
   const search = query.trim().toLowerCase()
   const visibleLogs = logs.entries.filter((entry) => {
@@ -161,11 +175,37 @@ export function LogsPanel() {
     counts[toneOf(String(entry.level))] += 1
   }
 
+  // One entry per project, then its files, in the backend's order.
+  const projects = useMemo(() => {
+    const grouped = new Map<string, LogSource[]>()
+
+    for (const source of logs.sources) {
+      const project = projectOf(source)
+      grouped.set(project, [...(grouped.get(project) ?? []), source])
+    }
+
+    return [...grouped.entries()]
+  }, [logs.sources])
+
+  const current = logs.sources.find((source) => source.path === logs.selected)
+
+  // The backend returns the newest entries first: following means keeping the
+  // view pinned to the top.
   useEffect(() => {
-    if (follow && consoleRef.current) {
-      consoleRef.current.scrollTop = consoleRef.current.scrollHeight
+    if (follow && feedRef.current) {
+      feedRef.current.scrollTop = 0
     }
   }, [follow, visibleLogs.length])
+
+  // Live tail of the selected file while following.
+  useEffect(() => {
+    if (!follow) {
+      return
+    }
+
+    const timer = window.setInterval(() => void reload(), 2000)
+    return () => window.clearInterval(timer)
+  }, [follow, reload])
 
   if (!daemonRunning) {
     return (
@@ -262,86 +302,114 @@ export function LogsPanel() {
       </div>
 
       <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center gap-2 border-b px-4 py-2">
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              follow && logs.isLive
-                ? "animate-pulse bg-emerald-500"
-                : "bg-muted-foreground/40"
-            )}
-          />
-          {logs.sources.length > 0 ? (
-            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-              {logs.sources.map((source) => (
-                <button
-                  key={source.id}
-                  type="button"
-                  onClick={() => logs.setSelected(source.path)}
-                  className={cn(
-                    "max-w-48 shrink-0 truncate rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
-                    logs.selected === source.path
-                      ? "bg-secondary text-secondary-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  {source.label}
-                </button>
-              ))}
+        <div className="grid md:grid-cols-[210px_minmax(0,1fr)]">
+          <aside className="flex max-h-48 flex-col overflow-y-auto border-b p-1.5 md:max-h-[480px] md:border-r md:border-b-0">
+            <div className="flex items-center justify-between px-1.5 py-1">
+              <span className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                {t("logs.sources")}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("logs.refresh_sources")}
+                onClick={() => void logs.refresh()}
+              >
+                <RefreshCwIcon />
+              </Button>
             </div>
-          ) : (
-            <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-              {t("logs.title")}
-            </span>
-          )}
-          <span className="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
-            {t("logs.lines_count", {
-              shown: visibleLogs.length,
-              total: logs.entries.length,
-            })}
-          </span>
-        </div>
 
-        <div
-          ref={consoleRef}
-          className="max-h-[480px] min-h-[220px] overflow-y-auto"
-        >
-          {visibleLogs.length > 0 ? (
-            <div className="divide-y divide-border/60">
-              {visibleLogs.map((entry) => (
-                <LogRow
-                  key={entry.id}
-                  entry={entry}
-                  open={expanded.has(entry.id)}
-                  onToggle={() =>
-                    setExpanded((current) => {
-                      const next = new Set(current)
-                      if (next.has(entry.id)) {
-                        next.delete(entry.id)
-                      } else {
-                        next.add(entry.id)
+            {projects.length > 0 ? (
+              projects.map(([project, list]) => (
+                <div key={project} className="pb-1">
+                  <p className="truncate px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    {project}
+                  </p>
+                  {list.map((source) => (
+                    <button
+                      key={source.id}
+                      type="button"
+                      title={source.path}
+                      onClick={() => logs.setSelected(source.path)}
+                      className={cn(
+                        "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors",
+                        logs.selected === source.path
+                          ? "bg-secondary font-medium text-secondary-foreground"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      )}
+                    >
+                      <FileTextIcon className="size-3 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {fileOf(source)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ))
+            ) : (
+              <p className="px-2 py-2 text-[11px] leading-snug text-muted-foreground">
+                {t("logs.no_files")}
+              </p>
+            )}
+          </aside>
+
+          <section className="flex min-h-[280px] min-w-0 flex-col">
+            <div className="flex items-center gap-2 border-b px-4 py-2">
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  follow && logs.isLive
+                    ? "animate-pulse bg-emerald-500"
+                    : "bg-muted-foreground/40"
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">
+                {current ? fileOf(current) : t("logs.title")}
+              </span>
+              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                {t("logs.lines_count", {
+                  shown: visibleLogs.length,
+                  total: logs.entries.length,
+                })}
+              </span>
+            </div>
+
+            <div
+              ref={feedRef}
+              className="max-h-[480px] min-h-[240px] flex-1 overflow-y-auto"
+            >
+              {visibleLogs.length > 0 ? (
+                <div className="divide-y divide-border/60">
+                  {visibleLogs.map((entry) => (
+                    <LogRow
+                      key={entry.id}
+                      entry={entry}
+                      open={expanded.has(entry.id)}
+                      onToggle={() =>
+                        setExpanded((current) => {
+                          const next = new Set(current)
+                          if (next.has(entry.id)) {
+                            next.delete(entry.id)
+                          } else {
+                            next.add(entry.id)
+                          }
+                          return next
+                        })
                       }
-                      return next
-                    })
-                  }
-                />
-              ))}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="flex h-[240px] flex-col items-center justify-center gap-2 text-center">
+                  <ScrollTextIcon className="size-6 text-muted-foreground/40" />
+                  <p className="text-xs text-muted-foreground">
+                    {t("logs.empty")}
+                  </p>
+                </div>
+              )}
             </div>
-          ) : (
-            <div className="flex h-[220px] flex-col items-center justify-center gap-2 text-center">
-              <ScrollTextIcon className="size-6 text-muted-foreground/40" />
-              <p className="text-xs text-muted-foreground">{t("logs.empty")}</p>
-            </div>
-          )}
+          </section>
         </div>
       </div>
-
-      {logs.isLive && logs.sources.length === 0 ? (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ScrollTextIcon className="size-3.5" />
-          {t("logs.no_files")}
-        </p>
-      ) : null}
     </div>
   )
 }

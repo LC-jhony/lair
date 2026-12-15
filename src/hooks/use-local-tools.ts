@@ -481,7 +481,11 @@ export function useLogs() {
     try {
       const list = await listLogSources()
       setSources(list)
-      setSelected((current) => current ?? list[0]?.path ?? null)
+      setSelected((current) =>
+        current && list.some((source) => source.path === current)
+          ? current
+          : (list[0]?.path ?? null)
+      )
     } catch (cause) {
       toast.error("Could not read the logs", { description: toolError(cause) })
     }
@@ -491,21 +495,24 @@ export function useLogs() {
     void refreshSources()
   }, [refreshSources])
 
-  useEffect(() => {
+  // Re-reads the selected file: the panel calls it on a timer to follow it.
+  const reload = useCallback(async () => {
     if (!runningInTauri || !selected) {
       return
     }
 
-    void (async () => {
-      try {
-        setRecords(await readLog(selected))
-      } catch (cause) {
-        toast.error("Could not read the log", {
-          description: toolError(cause),
-        })
-      }
-    })()
+    try {
+      setRecords(await readLog(selected))
+    } catch (cause) {
+      toast.error("Could not read the log", {
+        description: toolError(cause),
+      })
+    }
   }, [selected])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
 
   const clear = useCallback(async () => {
     if (!runningInTauri) {
@@ -542,6 +549,7 @@ export function useLogs() {
     setSelected,
     entries,
     clear,
+    reload,
     refresh: refreshSources,
     isLive: runningInTauri,
   }

@@ -11,8 +11,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useAppVersions } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useSettings } from "@/hooks/use-settings"
-import { useLair } from "@/lib/lair/store"
 
 import {
   FieldList,
@@ -30,7 +30,7 @@ const languageOptions = [...LANGUAGES]
 
 export function GeneralPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const { config, save } = useSettings()
   const versions = useAppVersions()
   const { theme, setTheme } = useTheme()

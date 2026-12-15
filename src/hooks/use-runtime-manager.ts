@@ -17,6 +17,7 @@ import {
   type RuntimePackage,
   type RuntimeProgress,
 } from "@/lib/lair/api"
+import { useT } from "@/lib/i18n"
 import { useLair } from "@/lib/lair/store"
 import type { RuntimeKind } from "@/lib/lair/types"
 
@@ -91,22 +92,12 @@ function minorOf(version: string) {
 
 /**
  * Lists the runtime versions published in the signed manifest of the selected
- * channel and installs them through the Rust backend. Falls back to the mock
- * store when the UI runs in a plain browser.
+ * channel and installs them through the Rust backend. The browser preview has
+ * no backend, so it lists nothing and the actions explain where they work.
  */
 export function useRuntimeManager(kind: RuntimeKind) {
-  const {
-    config,
-    php,
-    node,
-    frankenphp,
-    installRuntime,
-    uninstallRuntime,
-    updateRuntime,
-    setDefaultRuntime,
-  } = useLair()
-
-  const mockRuntimes = kind === "php" ? php : kind === "node" ? node : frankenphp
+  const t = useT()
+  const { config } = useLair()
   const label = runtimeLabel(kind)
 
   const [versions, setVersions] = useState<RuntimePackage[]>([])
@@ -201,21 +192,6 @@ export function useRuntimeManager(kind: RuntimeKind) {
   }, [kind])
 
   const rows = useMemo<RuntimeRow[]>(() => {
-    if (!runningInTauri) {
-      return mockRuntimes.map((runtime) => ({
-        version: runtime.version,
-        installed: runtime.installed,
-        isDefault: runtime.isDefault,
-        latest: runtime.latest,
-        build: runtime.build,
-        size: runtime.size,
-        published: runtime.published,
-        lts: runtime.lts,
-        prerelease: runtime.prerelease,
-        yanked: runtime.yanked,
-      }))
-    }
-
     const newestByMinor = new Map<string, string>()
 
     for (const entry of versions) {
@@ -249,13 +225,12 @@ export function useRuntimeManager(kind: RuntimeKind) {
         yanked: entry.yanked,
       }
     })
-  }, [defaultVersion, installed, mockRuntimes, versions])
+  }, [defaultVersion, installed, versions])
 
   const install = useCallback(
     async (version: string) => {
       if (!runningInTauri) {
-        installRuntime(kind, version)
-        toast.success(`${label} ${version} installed`)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -272,14 +247,13 @@ export function useRuntimeManager(kind: RuntimeKind) {
         setProgress(null)
       }
     },
-    [config.updateChannel, installRuntime, kind, label, refresh]
+    [config.updateChannel, kind, label, refresh, t]
   )
 
   const uninstall = useCallback(
     async (version: string) => {
       if (!runningInTauri) {
-        uninstallRuntime(kind, version)
-        toast.success(`${label} ${version} uninstalled`)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -295,14 +269,13 @@ export function useRuntimeManager(kind: RuntimeKind) {
         setBusy(null)
       }
     },
-    [kind, label, refresh, uninstallRuntime]
+    [kind, label, refresh, t]
   )
 
   const makeDefault = useCallback(
     async (version: string) => {
       if (!runningInTauri) {
-        setDefaultRuntime(kind, version)
-        toast.success(`${label} ${version} is now the default`)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -320,16 +293,13 @@ export function useRuntimeManager(kind: RuntimeKind) {
         setBusy(null)
       }
     },
-    [kind, label, refresh, setDefaultRuntime]
+    [kind, label, refresh, t]
   )
 
   const update = useCallback(
     async (version: string, latest: string) => {
       if (!runningInTauri) {
-        updateRuntime(kind, version)
-        toast.success(`${label} updated`, {
-          description: `${version} → ${latest}`,
-        })
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -354,14 +324,7 @@ export function useRuntimeManager(kind: RuntimeKind) {
         setProgress(null)
       }
     },
-    [
-      config.updateChannel,
-      defaultVersion,
-      kind,
-      label,
-      refresh,
-      updateRuntime,
-    ]
+    [config.updateChannel, defaultVersion, kind, label, refresh, t]
   )
 
   const defaultRow = rows.find((row) => row.isDefault)

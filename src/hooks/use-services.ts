@@ -11,6 +11,7 @@ import {
   uninstallService,
   type ServiceInfo,
 } from "@/lib/lair/api"
+import { useT } from "@/lib/i18n"
 import { useLair } from "@/lib/lair/store"
 import type { Service } from "@/lib/lair/types"
 
@@ -22,11 +23,12 @@ function serviceError(cause: unknown) {
 
 /**
  * The service registry: the Rust backend reads the signed manifest and the
- * saved choices in the desktop app; the mock store keeps the browser preview
- * working.
+ * saved choices in the desktop app. The browser preview lists nothing and
+ * the actions explain where they work.
  */
 export function useServices() {
-  const { services: mockServices, config, toggleService } = useLair()
+  const t = useT()
+  const { config } = useLair()
   const [live, setLive] = useState<ServiceInfo[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -48,15 +50,12 @@ export function useServices() {
     void refresh()
   }, [refresh])
 
-  const services: ManagedService[] = runningInTauri
-    ? (live ?? [])
-    : mockServices
+  const services: ManagedService[] = live ?? []
 
   const install = useCallback(
     async (id: string, version?: string) => {
       if (!runningInTauri) {
-        toggleService(id)
-        toast.success("Service installed")
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -72,14 +71,13 @@ export function useServices() {
         setBusy(null)
       }
     },
-    [config.updateChannel, refresh, toggleService]
+    [config.updateChannel, refresh, t]
   )
 
   const uninstall = useCallback(
     async (id: string) => {
       if (!runningInTauri) {
-        toggleService(id)
-        toast.success("Service removed")
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -95,13 +93,13 @@ export function useServices() {
         setBusy(null)
       }
     },
-    [refresh, toggleService]
+    [refresh, t]
   )
 
   const setPort = useCallback(
     async (id: string, port: number) => {
       if (!runningInTauri) {
-        toast.success("Port saved")
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -119,14 +117,14 @@ export function useServices() {
         setBusy(null)
       }
     },
-    [refresh]
+    [refresh, t]
   )
 
   // Starts or stops one service: the Rust supervisor owns the process.
   const toggleRunning = useCallback(
     async (id: string) => {
       if (!runningInTauri) {
-        toggleService(id)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -150,7 +148,7 @@ export function useServices() {
         setBusy(null)
       }
     },
-    [live, refresh, toggleService]
+    [live, refresh, t]
   )
 
   return {

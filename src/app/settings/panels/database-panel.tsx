@@ -49,7 +49,7 @@ import {
   type DatabaseTable,
   type QueryResult,
 } from "@/lib/lair/api"
-import { useLair } from "@/lib/lair/store"
+import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 
 import {
@@ -88,7 +88,7 @@ type Mode = "editor" | "erd" | "schema"
 
 export function DatabasePanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const [connections, setConnections] = useState<DatabaseConnection[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])

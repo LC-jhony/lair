@@ -11,29 +11,20 @@ import {
   updateSite as updateSiteCommand,
   type DetectedSite,
 } from "@/lib/lair/api"
-import { useLair } from "@/lib/lair/store"
+import { useT } from "@/lib/i18n"
 import type { Site } from "@/lib/lair/types"
 
 function siteError(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
-function folderName(path: string) {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? "site"
-}
-
 /**
  * The site registry: the Rust backend owns it in the desktop app (sites.json
- * under the data folder), and the mock store keeps the browser preview
- * working.
+ * under the data folder). The browser preview has no backend, so it lists
+ * nothing and the actions explain where they work.
  */
 export function useSites() {
-  const {
-    sites: mockSites,
-    addSite: addMockSite,
-    updateSite: updateMockSite,
-    removeSite: removeMockSite,
-  } = useLair()
+  const t = useT()
   const [liveSites, setLiveSites] = useState<Site[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -71,7 +62,7 @@ export function useSites() {
     void scan()
   }, [scan])
 
-  const sites = runningInTauri ? (liveSites ?? []) : mockSites
+  const sites = liveSites ?? []
 
   const detect = useCallback(
     async (path: string): Promise<DetectedSite | null> => {
@@ -94,7 +85,8 @@ export function useSites() {
   const addSite = useCallback(
     async (path: string): Promise<string | null> => {
       if (!runningInTauri) {
-        return addMockSite({ name: folderName(path).toLowerCase(), path })
+        toast.info(t("common.desktop_only"))
+        return null
       }
 
       try {
@@ -109,13 +101,13 @@ export function useSites() {
         return null
       }
     },
-    [addMockSite, refresh]
+    [refresh, t]
   )
 
   const updateSite = useCallback(
     async (site: Site) => {
       if (!runningInTauri) {
-        updateMockSite(site.id, site)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -130,14 +122,14 @@ export function useSites() {
         await refresh()
       }
     },
-    [refresh, updateMockSite]
+    [refresh, t]
   )
 
   const removeSite = useCallback(
     async (id: string) => {
       if (!runningInTauri) {
-        removeMockSite(id)
-        return true
+        toast.info(t("common.desktop_only"))
+        return false
       }
 
       try {
@@ -151,7 +143,7 @@ export function useSites() {
         return false
       }
     },
-    [refresh, removeMockSite]
+    [refresh, t]
   )
 
   return {

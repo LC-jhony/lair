@@ -32,12 +32,12 @@ import {
   useDumpsFeed,
   useMail,
 } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useServices } from "@/hooks/use-services"
 import { useSettings } from "@/hooks/use-settings"
 import { useSites } from "@/hooks/use-sites"
 import { openExternal, quitApp, restartApp, runningInTauri } from "@/lib/lair/api"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 import type { PanelId } from "@/lib/lair/types"
 
 function Count({ value }: { value: number }) {
@@ -71,7 +71,7 @@ export function StatusMenu({
   onSelect: (panel: PanelId) => void
 }) {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const { config, save } = useSettings()
   const { sites } = useSites()
   const { services } = useServices()

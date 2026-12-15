@@ -5,19 +5,18 @@ import type { Site } from "./types"
 /**
  * Bridge to the Lair daemon.
  *
- * Native Lair clients talk to the daemon's local HTTP API. In this Tauri shell
- * the same calls will be exposed as Tauri commands registered in
- * `src-tauri/src/lib.rs`. Until that bridge exists the UI runs against the mock
- * snapshot in `mock-data.ts`.
+ * The daemon's commands are Tauri commands registered in
+ * `src-tauri/src/lib.rs`. The browser preview has no daemon, so the calls
+ * explain that they only work in the desktop app.
  */
-export const daemonTransport: "mock" | "tauri" = isTauri() ? "tauri" : "mock"
-
 export async function invokeDaemon<T>(
   command: string,
   args?: Record<string, unknown>
 ): Promise<T> {
   if (!isTauri()) {
-    throw new Error(`Lair daemon command "${command}" is unavailable in mock mode`)
+    throw new Error(
+      `Lair daemon command "${command}" is only available in the desktop app`
+    )
   }
 
   const { trackedInvoke } = await import("@/lib/tauri")

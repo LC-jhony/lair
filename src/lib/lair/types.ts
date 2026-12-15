@@ -15,20 +15,6 @@ export type DaemonStatus = "running" | "stopped"
 
 export type RuntimeKind = "php" | "node" | "frankenphp"
 
-export type ManagedRuntime = {
-  version: string
-  latest?: string
-  installed: boolean
-  isDefault: boolean
-  kind: RuntimeKind
-  build?: number
-  size?: number
-  published?: string
-  lts?: boolean
-  prerelease?: boolean
-  yanked?: string | null
-}
-
 export type WorktreeDatabase = "shared" | "copy" | "empty"
 
 export type Worktree = {
@@ -100,20 +86,6 @@ export type Service = {
   extensions?: ServiceExtension[]
 }
 
-export type MailApp = {
-  id: string
-  name: string
-  address: string
-  messages: number
-}
-
-export type MailSettings = {
-  host: string
-  port: number
-  username: string
-  password: string
-}
-
 export type LairConfig = {
   domain: string
   dataDir: string
@@ -137,63 +109,4 @@ export type DumpEntry = {
   durationMs?: number
 }
 
-export type DumpRequest = {
-  id: string
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
-  path: string
-  at: string
-  durationMs: number
-  entries: DumpEntry[]
-}
-
-export type Breakpoint = {
-  id: string
-  file: string
-  line: number
-  enabled: boolean
-}
-
-export type DebuggerState = {
-  xdebugVersion: string | null
-  enabled: boolean
-  ide: string
-  port: number
-  connected: boolean
-  breakpoints: Breakpoint[]
-}
-
 export type LogLevel = "debug" | "info" | "warn" | "error"
-
-export type LogEntry = {
-  id: string
-  at: string
-  level: LogLevel
-  source: string
-  message: string
-}
-
-export type AppVersions = {
-  lair: string
-  daemon: string
-  php: string
-  node: string
-  tauri: string
-}
-
-export type LairState = {
-  daemonRunning: boolean
-  config: LairConfig
-  sites: Site[]
-  php: ManagedRuntime[]
-  node: ManagedRuntime[]
-  frankenphp: ManagedRuntime[]
-  services: Service[]
-  mail: {
-    settings: MailSettings
-    apps: MailApp[]
-  }
-  dumps: DumpRequest[]
-  debugger: DebuggerState
-  logs: LogEntry[]
-  versions: AppVersions
-}

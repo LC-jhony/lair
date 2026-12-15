@@ -26,9 +26,9 @@ import {
   useRuntimeManager,
   type RuntimeRow as RuntimeRowData,
 } from "@/hooks/use-runtime-manager"
+import { useDaemon } from "@/hooks/use-server"
 import { openRuntimeIni, revealRuntimeIni } from "@/lib/lair/api"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 import type { RuntimeKind } from "@/lib/lair/types"
 
 import {
@@ -476,7 +476,7 @@ function NpmSection() {
 
 export function PhpPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const php = useRuntimeManager("php")
   const franken = useRuntimeManager("frankenphp")
 
@@ -521,7 +521,7 @@ export function PhpPanel() {
 
 export function NodePanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const node = useRuntimeManager("node")
 
   if (!daemonRunning) {

@@ -11,7 +11,7 @@ function settingsError(cause: unknown) {
 
 /**
  * The global settings: persisted in the Rust backend (`settings.json`) in
- * the desktop app, kept in the mock store in the browser. Every change also
+ * the desktop app, kept in the shared store in the browser. Every change also
  * updates the store, so the other panels follow the selected channel.
  */
 export function useSettings() {

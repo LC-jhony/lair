@@ -30,8 +30,8 @@ import {
   type LogSource,
   type MailMessage,
 } from "@/lib/lair/api"
-import { useLair } from "@/lib/lair/store"
-import type { DumpRequest, LogLevel } from "@/lib/lair/types"
+import { useT } from "@/lib/i18n"
+import type { LogLevel } from "@/lib/lair/types"
 
 function toolError(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
@@ -41,7 +41,7 @@ export type Inbox = { name: string; address: string; messages: number }
 
 /** The SMTP catcher and the caught mail: real in the desktop app. */
 export function useMail() {
-  const { mail: mockMail } = useLair()
+  const t = useT()
   const [messages, setMessages] = useState<MailMessage[]>([])
   const [server, setServer] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -77,18 +77,31 @@ export function useMail() {
     })()
   }, [])
 
-  const start = useCallback(async (port: number) => {
-    try {
-      setServer(await startMailServer(port))
-      toast.success("SMTP catcher started")
-    } catch (cause) {
-      toast.error("Could not start the mail server", {
-        description: toolError(cause),
-      })
-    }
-  }, [])
+  const start = useCallback(
+    async (port: number) => {
+      if (!runningInTauri) {
+        toast.info(t("common.desktop_only"))
+        return
+      }
+
+      try {
+        setServer(await startMailServer(port))
+        toast.success("SMTP catcher started")
+      } catch (cause) {
+        toast.error("Could not start the mail server", {
+          description: toolError(cause),
+        })
+      }
+    },
+    [t]
+  )
 
   const stop = useCallback(async () => {
+    if (!runningInTauri) {
+      toast.info(t("common.desktop_only"))
+      return
+    }
+
     try {
       await stopMailServer()
       setServer(null)
@@ -97,10 +110,15 @@ export function useMail() {
         description: toolError(cause),
       })
     }
-  }, [])
+  }, [t])
 
   const clear = useCallback(
     async (inbox: string) => {
+      if (!runningInTauri) {
+        toast.info(t("common.desktop_only"))
+        return
+      }
+
       try {
         await clearMail(inbox)
         await refresh()
@@ -108,21 +126,19 @@ export function useMail() {
         toast.error("Could not clear mail", { description: toolError(cause) })
       }
     },
-    [refresh]
+    [refresh, t]
   )
 
-  const inboxes: Inbox[] = runningInTauri
-    ? Object.entries(
-        messages.reduce<Record<string, number>>((counts, message) => {
-          counts[message.inbox] = (counts[message.inbox] ?? 0) + 1
-          return counts
-        }, {})
-      ).map(([name, count]) => ({
-        name,
-        address: `${name}@lair.test`,
-        messages: count,
-      }))
-    : mockMail.apps
+  const inboxes: Inbox[] = Object.entries(
+    messages.reduce<Record<string, number>>((counts, message) => {
+      counts[message.inbox] = (counts[message.inbox] ?? 0) + 1
+      return counts
+    }, {})
+  ).map(([name, count]) => ({
+    name,
+    address: `${name}@lair.test`,
+    messages: count,
+  }))
 
   return {
     messages,
@@ -139,7 +155,7 @@ export function useMail() {
 
 /** Captured dumps, grouped by request: the JSON-lines store of the backend. */
 export function useDumpsFeed() {
-  const { dumps: mockDumps, clearDumps: clearMock } = useLair()
+  const t = useT()
   const [requests, setRequests] = useState<CapturedDump[]>([])
 
   const refresh = useCallback(async () => {
@@ -177,8 +193,8 @@ export function useDumpsFeed() {
 
   const clear = useCallback(async () => {
     if (!runningInTauri) {
-      clearMock()
-      return true
+      toast.info(t("common.desktop_only"))
+      return false
     }
 
     try {
@@ -189,12 +205,10 @@ export function useDumpsFeed() {
       toast.error("Could not clear dumps", { description: toolError(cause) })
       return false
     }
-  }, [clearMock, refresh])
+  }, [refresh, t])
 
   return {
-    requests: (runningInTauri ? requests : mockDumps) as (
-      CapturedDump | DumpRequest
-    )[],
+    requests,
     clear,
     refresh,
     isLive: runningInTauri,
@@ -219,13 +233,7 @@ const EMPTY_DEBUGGER: DebuggerStateInfo = {
 
 /** Xdebug detection and the saved debugger settings. */
 export function useDebugger() {
-  const {
-    debugger: mockState,
-    updateDebugger,
-    addBreakpoint: addMockBreakpoint,
-    removeBreakpoint: removeMockBreakpoint,
-    toggleBreakpoint: toggleMockBreakpoint,
-  } = useLair()
+  const t = useT()
   const [live, setLive] = useState<DebuggerInfo | null>(null)
   const [status, setStatus] = useState<DebuggerStatus>({
     listening: null,
@@ -277,12 +285,12 @@ export function useDebugger() {
     ? {
         xdebugVersion: live?.xdebug[0] ?? null,
         enabled: live?.state.enabled ?? false,
-        ide: live?.state.ide ?? "PhpStorm",
-        port: live?.state.port ?? 9003,
+        ide: live?.state.ide ?? EMPTY_DEBUGGER.ide,
+        port: live?.state.port ?? EMPTY_DEBUGGER.port,
         connected: false,
         breakpoints: live?.state.breakpoints ?? [],
       }
-    : mockState
+    : { ...EMPTY_DEBUGGER, xdebugVersion: null, connected: false }
 
   const persist = useCallback(
     async (next: DebuggerStateInfo) => {
@@ -301,7 +309,7 @@ export function useDebugger() {
   const patch = useCallback(
     (values: Partial<DebuggerView>) => {
       if (!runningInTauri) {
-        updateDebugger(values)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -314,13 +322,13 @@ export function useDebugger() {
         breakpoints: values.breakpoints ?? current.breakpoints,
       })
     },
-    [live, persist, updateDebugger]
+    [live, persist, t]
   )
 
   const addBreakpoint = useCallback(
     (file: string, line: number) => {
       if (!runningInTauri) {
-        addMockBreakpoint(file, line)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -333,13 +341,13 @@ export function useDebugger() {
         ],
       })
     },
-    [addMockBreakpoint, live, persist]
+    [live, persist, t]
   )
 
   const removeBreakpoint = useCallback(
     (id: string) => {
       if (!runningInTauri) {
-        removeMockBreakpoint(id)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -349,13 +357,13 @@ export function useDebugger() {
         breakpoints: current.breakpoints.filter((entry) => entry.id !== id),
       })
     },
-    [live, persist, removeMockBreakpoint]
+    [live, persist, t]
   )
 
   const toggleBreakpoint = useCallback(
     (id: string) => {
       if (!runningInTauri) {
-        toggleMockBreakpoint(id)
+        toast.info(t("common.desktop_only"))
         return
       }
 
@@ -367,38 +375,32 @@ export function useDebugger() {
         ),
       })
     },
-    [live, persist, toggleMockBreakpoint]
+    [live, persist, t]
   )
 
   const testConnection = useCallback(async () => {
     if (!runningInTauri) {
-      updateDebugger({ connected: !mockState.connected })
-      toast.success(
-        mockState.connected
-          ? "Disconnected from IDE"
-          : `Connected to ${mockState.ide} on port ${mockState.port}`
-      )
+      toast.info(t("common.desktop_only"))
       return
     }
 
-    const port = live?.state.port ?? 9003
+    const port = live?.state.port ?? EMPTY_DEBUGGER.port
     const listening = await probeDebuggerPort(port)
     toast[listening ? "success" : "info"](
       listening
         ? `IDE listening on port ${port}`
         : `Nothing is listening on port ${port} yet`
     )
-  }, [live, mockState.connected, mockState.ide, mockState.port, updateDebugger])
+  }, [live, t])
 
   const listen = useCallback(async () => {
     if (!runningInTauri) {
-      updateDebugger({ connected: true })
-      toast.success("Connected (preview)")
+      toast.info(t("common.desktop_only"))
       return
     }
 
     try {
-      const addr = await listenDebugger(live?.state.port ?? 9003)
+      const addr = await listenDebugger(live?.state.port ?? EMPTY_DEBUGGER.port)
       toast.success(`Listening for Xdebug on ${addr}`)
       await refreshStatus()
     } catch (cause) {
@@ -406,11 +408,11 @@ export function useDebugger() {
         description: toolError(cause),
       })
     }
-  }, [live, refreshStatus, updateDebugger])
+  }, [live, refreshStatus, t])
 
   const unlisten = useCallback(async () => {
     if (!runningInTauri) {
-      updateDebugger({ connected: false })
+      toast.info(t("common.desktop_only"))
       return
     }
 
@@ -422,7 +424,7 @@ export function useDebugger() {
         description: toolError(cause),
       })
     }
-  }, [refreshStatus, updateDebugger])
+  }, [refreshStatus, t])
 
   const resume = useCallback(
     async (session: string, action: string) => {
@@ -466,7 +468,7 @@ export type LogView = {
 
 /** The daemon's and sites' log files, read from disk in the desktop app. */
 export function useLogs() {
-  const { logs: mockLogs, clearLogs } = useLair()
+  const t = useT()
   const [sources, setSources] = useState<LogSource[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [records, setRecords] = useState<LogRecord[]>([])
@@ -507,8 +509,8 @@ export function useLogs() {
 
   const clear = useCallback(async () => {
     if (!runningInTauri) {
-      clearLogs()
-      return true
+      toast.info(t("common.desktop_only"))
+      return false
     }
 
     if (!selected) {
@@ -523,19 +525,16 @@ export function useLogs() {
       toast.error("Could not clear the log", { description: toolError(cause) })
       return false
     }
-  }, [clearLogs, selected])
+  }, [selected, t])
 
-  const entries: LogView[] = runningInTauri
-    ? records.map((record, index) => ({
-        id: `${index}`,
-        at: record.time,
-        level: record.level,
-        source:
-          sources.find((source) => source.path === selected)?.label ?? "lair",
-        message: record.message,
-        details: record.details,
-      }))
-    : mockLogs
+  const entries: LogView[] = records.map((record, index) => ({
+    id: `${index}`,
+    at: record.time,
+    level: record.level,
+    source: sources.find((source) => source.path === selected)?.label ?? "lair",
+    message: record.message,
+    details: record.details,
+  }))
 
   return {
     sources,
@@ -550,7 +549,6 @@ export function useLogs() {
 
 /** Real versions of the app and the default runtimes. */
 export function useAppVersions() {
-  const { versions: mock } = useLair()
   const [live, setLive] = useState<AppVersionsInfo | null>(null)
 
   useEffect(() => {
@@ -576,11 +574,18 @@ export function useAppVersions() {
   }, [])
 
   if (!runningInTauri) {
-    return mock
+    // The frontend version is known here; the rest comes from the backend.
+    return {
+      lair: __APP_VERSION__,
+      daemon: "…",
+      php: "…",
+      node: "…",
+      tauri: "…",
+    }
   }
 
   // Nothing version-shaped until the backend answers: a placeholder beats a
-  // stale number from the mock data.
+  // stale number.
   return {
     lair: live?.lair ?? "…",
     daemon: live ? "embedded" : "…",

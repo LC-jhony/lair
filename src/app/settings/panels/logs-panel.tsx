@@ -12,8 +12,8 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useLogs } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 import type { LogLevel } from "@/lib/lair/types"
 
 import { StatTile } from "../components/stat-tile"
@@ -56,7 +56,7 @@ function toneOf(level: string): "debug" | "info" | "warn" | "error" {
 
 export function LogsPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const logs = useLogs()
   const [filter, setFilter] = useState<LevelFilter>("all")
   const [query, setQuery] = useState("")

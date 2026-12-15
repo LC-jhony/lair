@@ -79,3 +79,69 @@ export function useServer() {
 
   return { status, busy, start, stop, refresh, isLive: runningInTauri }
 }
+
+/**
+ * Whether the local server is running, backed by the real status in the
+ * desktop app. There is no server in the browser preview, so the panels keep
+ * offering to start it and the toggle explains where it runs.
+ */
+export function useDaemon() {
+  const t = useT()
+  const [daemonRunning, setRunning] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!runningInTauri) {
+      return
+    }
+
+    let cancelled = false
+
+    const refresh = () => {
+      void getServerStatus()
+        .then((status) => {
+          if (!cancelled) {
+            setRunning(status.running)
+          }
+        })
+        .catch(() => {
+          // Unknown status: the panels still offer to start it.
+        })
+    }
+
+    refresh()
+
+    // The server can be started or stopped from another panel or the tray.
+    const timer = window.setInterval(refresh, 5000)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  const setDaemonRunning = useCallback(
+    async (next: boolean) => {
+      if (!runningInTauri) {
+        toast.info(t("server.desktop_only"))
+        return
+      }
+
+      setBusy(true)
+
+      try {
+        const status = next ? await startServer() : await stopServer()
+        setRunning(status.running)
+      } catch (cause) {
+        toast.error(next ? t("server.start_failed") : t("server.stop_failed"), {
+          description: serverError(cause),
+        })
+      } finally {
+        setBusy(false)
+      }
+    },
+    [t]
+  )
+
+  return { daemonRunning, setDaemonRunning, busy }
+}

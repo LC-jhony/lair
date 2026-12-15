@@ -17,11 +17,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useRuntimeManager } from "@/hooks/use-runtime-manager"
-import { useServer } from "@/hooks/use-server"
+import { useDaemon, useServer } from "@/hooks/use-server"
 import { useSites } from "@/hooks/use-sites"
 import { openExternal } from "@/lib/lair/api"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 import type { Site } from "@/lib/lair/types"
 
 import {
@@ -64,7 +63,7 @@ function runtimeOptions(
 
 export function SitesPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const manager = useSites()
   const server = useServer()
   const [selectedId, setSelectedId] = useState<string | null>(null)

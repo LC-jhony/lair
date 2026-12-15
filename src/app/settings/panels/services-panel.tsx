@@ -23,7 +23,9 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { useDaemon } from "@/hooks/use-server"
 import { useServices, type ManagedService } from "@/hooks/use-services"
+import { useSettings } from "@/hooks/use-settings"
 import {
   installPostgresExtension,
   listPostgresExtensions,
@@ -31,7 +33,6 @@ import {
   runningInTauri,
   type PostgresExtension,
 } from "@/lib/lair/api"
-import { useLair } from "@/lib/lair/store"
 import { useT, type TranslationKey } from "@/lib/i18n"
 import type { ServiceCategory } from "@/lib/lair/types"
 
@@ -114,7 +115,7 @@ function formatSize(bytes?: number) {
 
 export function ServicesPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const manager = useServices()
   const [expanded, setExpanded] = useState<string | null>(null)
 
@@ -411,7 +412,7 @@ function ServiceCard({
 
 function PostgresExtensions() {
   const t = useT()
-  const { config } = useLair()
+  const { config } = useSettings()
   const [extensions, setExtensions] = useState<PostgresExtension[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)

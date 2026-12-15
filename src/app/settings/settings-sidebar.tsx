@@ -14,8 +14,9 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { useAppVersions } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 import type { PanelId } from "@/lib/lair/types"
 
 import { settingsNav } from "./settings-nav"
@@ -28,7 +29,8 @@ export function SettingsSidebar({
   onSelect: (id: PanelId) => void
 }) {
   const t = useT()
-  const { daemonRunning, setDaemonRunning, versions } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
+  const versions = useAppVersions()
   const { setOpenMobile } = useSidebar()
 
   return (

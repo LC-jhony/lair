@@ -83,7 +83,7 @@ once a site exists.
 
 | Script              | What it does                                  |
 | ------------------- | --------------------------------------------- |
-| `bun run dev`       | Vite dev server only (browser preview)         |
+| `bun run dev`       | Vite dev server only (browser preview, no backend) |
 | `bun run tauri dev` | The desktop app in development                |
 | `bun run build`     | Type-check (`tsc -b`) and build the frontend   |
 | `bun run typecheck` | Type-check both TypeScript projects           |
@@ -107,7 +107,7 @@ once a site exists.
 │   ├── hooks/                 # Hooks bridging to Tauri commands
 │   └── lib/
 │       ├── i18n/              # English/Spanish dictionaries
-│       └── lair/              # API bridge, types, store and mock data
+│       └── lair/              # API bridge, types and the shared store
 ├── src-tauri/                 # Rust backend
 │   ├── src/
 │   │   ├── lib.rs             # Builder, app state and window lifecycle

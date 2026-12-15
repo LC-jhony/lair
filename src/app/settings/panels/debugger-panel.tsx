@@ -15,8 +15,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useDebugger } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
-import { useLair } from "@/lib/lair/store"
 
 import { StatTile } from "../components/stat-tile"
 import {
@@ -38,7 +38,7 @@ const ideOptions = [
 
 export function DebuggerPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const debuggerTool = useDebugger()
   const debuggerState = debuggerTool.state
   const [file, setFile] = useState("")

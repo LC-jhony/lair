@@ -22,11 +22,14 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { useMail } from "@/hooks/use-local-tools"
+import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 import { readMail, type MailMessage } from "@/lib/lair/api"
-import { useLair } from "@/lib/lair/store"
 
 import { DaemonOffline, PanelHeader } from "../components/settings-primitives"
+
+/** The SMTP catcher's default port, mirroring `mail::DEFAULT_PORT`. */
+const DEFAULT_SMTP_PORT = 2525
 
 const readerTabs = ["body", "headers", "raw"] as const
 type ReaderTab = (typeof readerTabs)[number]
@@ -97,7 +100,7 @@ function MailEmpty({ title, text }: { title: string; text: string }) {
 
 export function MailPanel() {
   const t = useT()
-  const { mail, daemonRunning, setDaemonRunning } = useLair()
+  const { daemonRunning, setDaemonRunning } = useDaemon()
   const catcher = useMail()
   const [opened, setOpened] = useState<{
     message: MailMessage
@@ -118,21 +121,20 @@ export function MailPanel() {
     )
   }
 
-  // In the browser preview the mock daemon counts as running; in the desktop
-  // app the pill follows the real catcher.
-  const serverRunning = catcher.isLive ? Boolean(catcher.server) : true
+  // The pill follows the real SMTP catcher; the browser has none.
+  const serverRunning = Boolean(catcher.server)
   const listeningPort =
-    catcher.server?.split(":").pop() ?? String(mail.settings.port)
+    catcher.server?.split(":").pop() ?? String(DEFAULT_SMTP_PORT)
   const totalMessages = catcher.inboxes.reduce(
     (total, app) => total + app.messages,
     0
   )
 
   const envSnippet = `MAIL_MAILER=smtp
-MAIL_HOST=${mail.settings.host}
+MAIL_HOST=127.0.0.1
 MAIL_PORT=${listeningPort}
-MAIL_USERNAME=${mail.settings.username}
-MAIL_PASSWORD=${mail.settings.password || "null"}
+MAIL_USERNAME=null
+MAIL_PASSWORD=null
 MAIL_SCHEME=null
 MAIL_FROM_ADDRESS=no-reply@lair.test`
 
@@ -287,7 +289,7 @@ MAIL_FROM_ADDRESS=no-reply@lair.test`
             <p>{t("mail.smtp_help")}</p>
             <p className="font-mono">
               {t("mail.catching_on", {
-                address: catcher.server ?? `127.0.0.1:${mail.settings.port}`,
+                address: catcher.server ?? `127.0.0.1:${DEFAULT_SMTP_PORT}`,
               })}
             </p>
           </div>

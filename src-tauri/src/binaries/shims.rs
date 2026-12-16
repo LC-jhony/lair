@@ -1,7 +1,8 @@
 //! The shell shims and PATH integration, like Flock's `<root>/bin`:
 //!
-//! - one shim per tool (`php`, `composer`, `node`, `npm`, `npx`, `frankenphp`,
-//!   `laravel`) that runs the default installed version;
+//! - one two-line shim per tool (`php`, `composer`, `node`, `npm`, `npx`,
+//!   `frankenphp`, `laravel`) that hands over to `lair exec`, which resolves
+//!   the version for the directory (see [`crate::exec`]);
 //! - a marked line in the shell profiles that puts Lair's bin directory on
 //!   PATH, only while the directory exists, so removing Lair leaves no
 //!   broken PATH behind.
@@ -14,11 +15,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{composer, config};
 use crate::services::find_binary;
 
 /// The line Lair owns in a shell profile. Everything under it is Lair's.
 pub const MARKER: &str = "# lair: runtimes";
+
+/// The tools the shims stand for.
+pub const TOOLS: &[&str] = &["php", "composer", "node", "npm", "npx", "frankenphp", "laravel"];
 
 pub fn bin_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("bin")
@@ -42,114 +45,37 @@ pub fn runtime_binary(
     find_binary(&data_dir.join("runtimes").join(kind).join(version), name)
 }
 
-fn missing(label: &str) -> String {
+/// The shim for a tool: two lines that hand over to `lair exec`, which
+/// resolves the version for the directory.
+fn script(exe: &Path, tool: &str) -> String {
     format!(
-        "#!/bin/sh\necho \"lair: {label} is not installed yet - open Lair > Settings\" >&2\nexit 127\n"
+        "#!/bin/sh\n# lair: {tool}\nexec \"{}\" exec {tool} \"$@\"\n",
+        exe.display()
     )
 }
 
-fn php_script(data_dir: &Path, version: Option<&str>) -> String {
-    let Some(version) = version else {
-        return missing("PHP");
-    };
-    let Some(binary) = runtime_binary(data_dir, "php", version, "php") else {
-        return missing("PHP");
-    };
-
-    let mut script = String::from("#!/bin/sh\n# lair: php\n");
-
-    if let Ok(ini) = config::path(data_dir, "php", version) {
-        // Only point PHP at it when it exists: a missing PHPRC would be ignored
-        // anyway, and the setup writes the default one.
-        script.push_str(&format!(
-            "if [ -f \"{ini}\" ]; then export PHPRC=\"{ini}\"; fi\n",
-            ini = ini.display()
-        ));
+/// The executable the shims call: inside an AppImage `current_exe` is the
+/// per-run mount, so the AppImage file itself is used instead.
+pub(crate) fn executable() -> Result<PathBuf, String> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let path = PathBuf::from(appimage);
+        if path.is_absolute() {
+            return Ok(path);
+        }
     }
 
-    script.push_str(&format!("exec \"{}\" \"$@\"\n", binary.display()));
-    script
+    std::env::current_exe().map_err(|error| error.to_string())
 }
 
-fn composer_script(data_dir: &Path) -> String {
-    format!(
-        "#!/bin/sh\n# lair: composer\nexec \"{}\" \"{}\" \"$@\"\n",
-        bin_dir(data_dir).join("php").display(),
-        composer::phar(data_dir).display()
-    )
-}
-
-fn node_script(data_dir: &Path, version: Option<&str>, tool: &str) -> String {
-    let Some(version) = version else {
-        return missing("Node.js");
-    };
-    let dir = data_dir.join("runtimes").join("node").join(version);
-    let Some(binary) = find_binary(&dir, tool) else {
-        return missing("Node.js");
-    };
-
-    // npm and npx are scripts that start node themselves: it must be on PATH.
-    let node_dir = find_binary(&dir, "node")
-        .and_then(|node| node.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| dir.clone());
-
-    format!(
-        "#!/bin/sh\n# lair: {tool}\nexport PATH=\"{}:$PATH\"\nexec \"{}\" \"$@\"\n",
-        node_dir.display(),
-        binary.display()
-    )
-}
-
-fn frankenphp_script(data_dir: &Path, version: Option<&str>) -> String {
-    let Some(version) = version else {
-        return missing("FrankenPHP");
-    };
-    let Some(binary) = runtime_binary(data_dir, "frankenphp", version, "frankenphp") else {
-        return missing("FrankenPHP");
-    };
-
-    format!("#!/bin/sh\n# lair: frankenphp\nexec \"{}\" \"$@\"\n", binary.display())
-}
-
-fn laravel_script(data_dir: &Path) -> String {
-    let laravel = composer::home(data_dir)
-        .join("vendor")
-        .join("bin")
-        .join("laravel");
-
-    if !laravel.exists() {
-        return missing("the Laravel installer");
-    }
-
-    format!(
-        "#!/bin/sh\n# lair: laravel\nexec \"{}\" \"{}\" \"$@\"\n",
-        bin_dir(data_dir).join("php").display(),
-        laravel.display()
-    )
-}
-
-/// Rewrites every shim from the current defaults and makes sure the PATH
-/// integration exists.
+/// Rewrites every shim and makes sure the PATH integration exists.
 pub fn refresh(data_dir: &Path) -> Result<(), String> {
     let dir = bin_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
-    let php = default_version(data_dir, "php");
-    let node = default_version(data_dir, "node");
-    let frankenphp = default_version(data_dir, "frankenphp");
+    let exe = executable()?;
 
-    let shims = [
-        ("php", php_script(data_dir, php.as_deref())),
-        ("composer", composer_script(data_dir)),
-        ("node", node_script(data_dir, node.as_deref(), "node")),
-        ("npm", node_script(data_dir, node.as_deref(), "npm")),
-        ("npx", node_script(data_dir, node.as_deref(), "npx")),
-        ("frankenphp", frankenphp_script(data_dir, frankenphp.as_deref())),
-        ("laravel", laravel_script(data_dir)),
-    ];
-
-    for (name, script) in shims {
-        write_shim(&dir.join(name), &script)?;
+    for tool in TOOLS {
+        write_shim(&dir.join(tool), &script(&exe, tool))?;
     }
 
     ensure_path(data_dir)
@@ -403,24 +329,12 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_runtime_writes_a_shim_that_explains_it() {
-        let script = php_script(&scratch("missing"), None);
-        assert!(script.contains("not installed yet"));
-        assert!(script.contains("exit 127"));
-    }
-
-    #[test]
-    fn the_php_shim_exports_lairs_ini() {
-        let dir = scratch("php");
-        let runtime = dir.join("runtimes").join("php").join("8.4.7").join("bin");
-        fs::create_dir_all(&runtime).expect("runtime");
-        fs::write(runtime.join("php"), "").expect("binary");
-
-        let script = php_script(&dir, Some("8.4.7"));
-        assert!(script.contains("export PHPRC="));
-        assert!(script.contains("config/php/8.4.7/php.ini"));
-        assert!(script.contains("exec "));
-
-        let _ = fs::remove_dir_all(dir);
+    fn the_shim_hands_over_to_exec() {
+        let script = script(Path::new("/data/bin/lair"), "php");
+        assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+        assert!(
+            script.contains("exec \"/data/bin/lair\" exec php \"$@\""),
+            "{script}"
+        );
     }
 }

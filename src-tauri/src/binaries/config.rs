@@ -54,6 +54,171 @@ pub fn path(data_dir: &Path, kind: &str, version: &str) -> Result<PathBuf, Error
     Ok(directory(data_dir, kind, version)?.join("php.ini"))
 }
 
+/// The layers of managed ini beside the user's php.ini, as Flock has them:
+/// the base one every process reads, the CLI one only command-line PHP reads
+/// (pcov, for test coverage), and the Xdebug one only requests that ask for
+/// Xdebug read.
+pub const BASE: &str = "conf.d";
+pub const CLI: &str = "conf.d-cli";
+pub const XDEBUG: &str = "conf.d-xdebug";
+
+/// One managed ini layer's folder.
+pub fn layer(data_dir: &Path, kind: &str, version: &str, layer: &str) -> Result<PathBuf, Error> {
+    Ok(directory(data_dir, kind, version)?.join(layer))
+}
+
+/// The extensions the base layer loads when the runtime ships them, in this
+/// order (redis and memcached use igbinary).
+const EXTENSIONS: &[&str] = &[
+    "bz2", "curl", "exif", "fileinfo", "ftp", "gd", "gettext", "gmp", "intl", "ldap", "mbstring",
+    "mysqli", "openssl", "pdo_mysql", "pdo_pgsql", "pdo_sqlite", "pgsql", "shmop", "soap",
+    "sockets", "sodium", "sqlite3", "xsl", "zip", "apcu", "igbinary", "redis", "imagick", "mongodb",
+    "memcached",
+];
+
+/// A shared extension's file in the runtime's ext folder.
+fn shared(ext: &Path, name: &str) -> Option<PathBuf> {
+    let file = if cfg!(target_os = "windows") {
+        format!("php_{name}.dll")
+    } else {
+        format!("{name}.so")
+    };
+    let path = ext.join(file);
+    path.is_file().then_some(path)
+}
+
+/// The marker of the Xdebug block an older Lair wrote into php.ini.
+const LEGACY_XDEBUG: &str = "; Xdebug (installed for the Debugger panel)";
+
+/// Removes the Xdebug block an older Lair wrote into php.ini: the Xdebug
+/// layer loads it now, only for the requests that ask for it. Lines Lair
+/// didn't write are kept.
+fn without_legacy_xdebug(ini: &str) -> String {
+    let mut kept = Vec::new();
+    let mut skipping = false;
+
+    for line in ini.lines() {
+        let trimmed = line.trim();
+
+        if trimmed == LEGACY_XDEBUG {
+            skipping = true;
+            continue;
+        }
+
+        if skipping {
+            let is_xdebug = trimmed.starts_with("xdebug.")
+                || (trimmed.starts_with("zend_extension") && trimmed.contains("xdebug"));
+            if is_xdebug {
+                continue;
+            }
+            skipping = false;
+        }
+
+        kept.push(line);
+    }
+
+    let mut text = kept.join("\n");
+    if ini.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Rewrites the managed ini layers from what the runtime ships: the base
+/// extensions, pcov for the CLI and Xdebug for the debug pool (connecting to
+/// the DBGp port). The user's php.ini is never touched, except to take out the
+/// Xdebug block an older Lair wrote into it.
+pub fn write_layers(
+    data_dir: &Path,
+    kind: &str,
+    version: &str,
+    runtime_dir: &Path,
+    xdebug_port: u16,
+) -> Result<(), Error> {
+    let ext = runtime_dir.join("ext");
+
+    // An older Lair loaded Xdebug from php.ini; the xdebug layer does it now.
+    let ini = path(data_dir, kind, version)?;
+    if let Ok(text) = fs::read_to_string(&ini) {
+        let cleaned = without_legacy_xdebug(&text);
+        if cleaned != text {
+            fs::write(&ini, cleaned)?;
+        }
+    }
+
+    let mut base =
+        String::from("; Managed by Lair - regenerated on every start, edit php.ini instead.\n");
+    base.push_str(&format!("extension_dir = \"{}\"\n", ext.display()));
+    if shared(&ext, "opcache").is_some() {
+        base.push_str("zend_extension = opcache\n");
+    }
+    for name in EXTENSIONS {
+        if shared(&ext, name).is_some() {
+            base.push_str(&format!("extension = {name}\n"));
+        }
+    }
+
+    let cli = match shared(&ext, "pcov") {
+        Some(path) => format!(
+            "; Managed by Lair - command-line PHP only, for code coverage.\nextension = \"{}\"\npcov.enabled = 1\n",
+            path.display()
+        ),
+        None => String::new(),
+    };
+
+    let xdebug = match shared(&ext, "xdebug") {
+        Some(path) => format!(
+            "; Managed by Lair - only requests that ask for Xdebug, and the debug pool.\nzend_extension = \"{}\"\nxdebug.mode = debug,develop\nxdebug.start_with_request = yes\nxdebug.client_host = 127.0.0.1\nxdebug.client_port = {xdebug_port}\n; An IDE that isn't listening is normal here: don't warn on every request.\nxdebug.log_level = 0\n",
+            path.display()
+        ),
+        None => String::new(),
+    };
+
+    for (layer_name, file, body) in [
+        (BASE, "00-lair.ini", base),
+        (CLI, "pcov.ini", cli),
+        (XDEBUG, "xdebug.ini", xdebug),
+    ] {
+        let dir = layer(data_dir, kind, version, layer_name)?;
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(file);
+
+        if body.is_empty() {
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
+        } else {
+            fs::write(&path, body)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// `(PHPRC, PHP_INI_SCAN_DIR)` for a runtime: its php.ini and the ini layers,
+/// base first, then `extra` (see [`CLI`] and [`XDEBUG`]).
+pub fn ini_env(
+    data_dir: &Path,
+    kind: &str,
+    version: &str,
+    extra: &[&str],
+) -> Result<(String, String), Error> {
+    let separator = if cfg!(target_os = "windows") { ";" } else { ":" };
+    let mut dirs = vec![layer(data_dir, kind, version, BASE)?];
+    for name in extra {
+        dirs.push(layer(data_dir, kind, version, name)?);
+    }
+
+    let scan = dirs
+        .iter()
+        .map(|dir| dir.display().to_string())
+        .collect::<Vec<_>>()
+        .join(separator);
+
+    Ok((path(data_dir, kind, version)?.display().to_string(), scan))
+}
+
 /// Reads a runtime's ini, creating it with the global defaults when it does
 /// not exist yet so the UI can always open it.
 pub fn read(data_dir: &Path, kind: &str, version: &str) -> Result<IniSettings, Error> {
@@ -295,5 +460,67 @@ mod tests {
         assert!(write(&data, "php", "../8.5", "128M", "60", "2M", "8M").is_err());
         assert!(write(&data, "php", "8.5.13", "128M", "60", "2M", "8M;rm").is_err());
         let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_layers_load_only_what_the_runtime_ships() {
+        let data = scratch("layers");
+        let runtime = data.join("runtimes/php/8.5.13");
+        let ext = runtime.join("ext");
+        fs::create_dir_all(&ext).expect("ext");
+        for name in ["mbstring.so", "xdebug.so", "pcov.so"] {
+            fs::write(ext.join(name), "").expect("ext file");
+        }
+
+        write_layers(&data, "php", "8.5.13", &runtime, 9003).expect("layers");
+
+        let base = fs::read_to_string(data.join("config/php/8.5.13/conf.d/00-lair.ini")).unwrap();
+        assert!(base.contains("extension = mbstring"), "{base}");
+        assert!(!base.contains("xdebug"), "xdebug is not a base extension: {base}");
+        assert!(base.contains(&format!("extension_dir = \"{}\"", ext.display())));
+
+        let cli = fs::read_to_string(data.join("config/php/8.5.13/conf.d-cli/pcov.ini")).unwrap();
+        assert!(cli.contains("pcov.enabled = 1"), "{cli}");
+
+        let xdebug =
+            fs::read_to_string(data.join("config/php/8.5.13/conf.d-xdebug/xdebug.ini")).unwrap();
+        assert!(xdebug.contains("xdebug.client_port = 9003"), "{xdebug}");
+        assert!(xdebug.contains("xdebug.start_with_request = yes"));
+
+        // A runtime without xdebug leaves no xdebug.ini behind.
+        fs::remove_file(ext.join("xdebug.so")).expect("remove");
+        write_layers(&data, "php", "8.5.13", &runtime, 9003).expect("layers again");
+        assert!(!data.join("config/php/8.5.13/conf.d-xdebug/xdebug.ini").exists());
+
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_environment_lists_the_base_dir_then_the_extra_ones() {
+        let data = scratch("env");
+        let (php_ini, scan) = ini_env(&data, "php", "8.5.13", &[CLI]).expect("env");
+        assert!(php_ini.ends_with("config/php/8.5.13/php.ini"));
+        assert_eq!(
+            scan,
+            format!(
+                "{}:{}",
+                data.join("config/php/8.5.13/conf.d").display(),
+                data.join("config/php/8.5.13/conf.d-cli").display()
+            )
+        );
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_legacy_xdebug_block_leaves_php_ini() {
+        let ini = "; created by lair\nmemory_limit = 512M\n; Xdebug (installed for the Debugger panel)\nzend_extension=/x/ext/xdebug.so\nxdebug.mode=debug\nxdebug.client_port=9003\nupload_max_filesize = 8M\n";
+        let cleaned = without_legacy_xdebug(ini);
+        assert!(!cleaned.contains("xdebug"), "{cleaned}");
+        assert!(cleaned.contains("memory_limit = 512M"));
+        assert!(cleaned.contains("upload_max_filesize = 8M"));
+
+        // A php.ini the user wrote Xdebug into stays as it is.
+        let user = "zend_extension=/usr/lib/php/xdebug.so\n";
+        assert_eq!(without_legacy_xdebug(user), user);
     }
 }

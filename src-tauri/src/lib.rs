@@ -3,12 +3,16 @@ mod binaries;
 mod certs;
 mod commands;
 mod database;
+mod daemon;
 mod debugger;
+mod devserver;
 mod dumps;
+mod exec;
 mod logs;
 #[cfg(target_os = "linux")]
 mod linux;
 mod mail;
+mod mcp;
 mod server;
 mod services;
 mod settings;
@@ -77,6 +81,20 @@ fn external_navigation_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The shims call `lair exec <tool> …`, and `lair serve` / `lair daemon …`
+    // run or manage the background server: handle them without opening a window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if let Some(code) = exec::from_args(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = daemon::from_args(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = mcp::from_args(&args) {
+        std::process::exit(code);
+    }
+
     // Before anything creates the webview: WebKitGTK needs this on Wayland.
     #[cfg(target_os = "linux")]
     linux::tune_webkit_environment();

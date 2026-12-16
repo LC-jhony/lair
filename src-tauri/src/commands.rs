@@ -1611,6 +1611,13 @@ pub async fn app_uninstall(
     }
     emit_uninstall(&app, 3, 1.0);
 
+    // Lair's DNS drop-in (and its SELinux port label) is a system file too.
+    match tokio::task::spawn_blocking(server::remove_resolved).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warnings.push(format!("DNS setup: {error}")),
+        Err(error) => warnings.push(format!("DNS setup: {error}")),
+    }
+
     if state.data_dir.exists() {
         fs::remove_dir_all(&state.data_dir).map_err(|error| error.to_string())?;
     }
@@ -1762,6 +1769,14 @@ async fn start_server_locked(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<server::ServerStatus, String> {
+    // One server per machine: the background daemon may hold the ports.
+    if crate::daemon::active() {
+        return Err(
+            "the Lair background daemon is running: stop it (`lair daemon stop`) to use the app's server"
+                .to_string(),
+        );
+    }
+
     {
         let mut slot = state.server.lock().await;
 
@@ -1796,6 +1811,8 @@ async fn start_server_locked(
             shims::runtime_binary(&state.data_dir, "frankenphp", &version, "frankenphp")
         })
         .ok_or_else(|| "the FrankenPHP binary was not found".to_string())?;
+    // Lair's own Caddy build adds the on-demand certificate and wake modules.
+    let modules = server::Modules::detect(&frankenphp);
 
     let domain = state.settings.lock().await.domain.clone();
     let tld = domain.trim_start_matches('.').to_string();
@@ -1805,49 +1822,8 @@ async fn start_server_locked(
         return Err("there are no sites to serve yet".to_string());
     }
 
-    let default_php = installed_default(&state.data_dir, "php");
-    let mut routes = Vec::new();
-    let mut fpm = std::collections::BTreeMap::new();
-
-    for site in &sites {
-        let version = if !site.php_version.is_empty()
-            && state
-                .data_dir
-                .join("runtimes")
-                .join("php")
-                .join(&site.php_version)
-                .exists()
-        {
-            site.php_version.clone()
-        } else {
-            default_php.clone()
-        };
-
-        if version.is_empty() {
-            return Err("PHP is not installed: configure it first".to_string());
-        }
-
-        let fpm_binary = shims::runtime_binary(&state.data_dir, "php", &version, "php-fpm")
-            .ok_or_else(|| format!("php-fpm {version} was not found"))?;
-        fpm.insert(version.clone(), fpm_binary);
-
-        let root = if site.document_root == "." || site.document_root.is_empty() {
-            std::path::PathBuf::from(&site.path)
-        } else {
-            std::path::Path::new(&site.path).join(&site.document_root)
-        };
-        let (cert, key) = certs::site_cert(&state.data_dir, &site.address)?;
-
-        routes.push(server::Route {
-            address: site.address.clone(),
-            root,
-            php_version: version,
-            cert,
-            key,
-            https: site.https,
-            http: site.http,
-        });
-    }
+    let debug = state.debugger.lock().await.clone();
+    let plan = server::plan(&state.data_dir, &sites, &domain, &debug)?;
 
     let ports = server::Ports {
         http: 80,
@@ -1855,9 +1831,13 @@ async fn start_server_locked(
     };
     let running = server::start(server::Start {
         data_dir: &state.data_dir,
-        routes: &routes,
+        routes: &plan.routes,
         frankenphp: &frankenphp,
-        fpm: &fpm,
+        fpm: &plan.fpm,
+        xdebug_fpm: &plan.xdebug_fpm,
+        xdebug_port: plan.xdebug_port,
+        dev: &plan.dev,
+        modules,
         tld: &tld,
         ports,
         privileged: true,

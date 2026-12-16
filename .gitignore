@@ -25,3 +25,6 @@ dist-ssr
 
 # Nested external checkout
 rust-anything/
+
+# The Caddy binary built from caddy/ (scripts/build-caddy.sh)
+caddy/caddy

@@ -17,14 +17,20 @@ the server keeps running.
   document root (Laravel, WordPress and plain PHP are recognised).
 - **Web server** - a Caddy front (from the FrankenPHP package) routes each site
   to its PHP-FPM pool, one master per PHP version, and a tiny DNS server answers
-  every `*.test` name. HTTP redirects to HTTPS when the site allows it.
+  every `*.test` name. Only this machine's clients are served, every subdomain
+  level below a site resolves, and HTTP redirects to HTTPS when the site allows
+  it. Node.js sites are reverse-proxied to their dev server, and proxies to
+  their own upstreams.
 - **HTTPS** - Lair runs its own certificate authority and issues a certificate
   per site; one administrator prompt trusts the CA in the system store.
 - **Runtimes** - PHP, Node.js and FrankenPHP are downloaded from the update
   channel's manifest, with install, uninstall, set-default and a `php.ini`
-  editor per version.
+  editor per version. The PHP ini is layered: Lair's own files add the shipped
+  extensions, pcov to the command line and Xdebug only to the debug pool.
 - **Terminal shims** - `php`, `composer`, `node`, `npm`, `npx`, `frankenphp`
-  and `laravel` point at the managed versions from any terminal.
+  and `laravel` hand over to `lair exec`, which uses the version isolated for
+  the site, else the one pinned in the project (`.flockrc`, `.nvmrc`,
+  `.node-version`), else the default.
 - **Services** - PostgreSQL, MySQL, MariaDB, MongoDB, Valkey, Meilisearch,
   Typesense and RustFS (plus Redis where the channel publishes a build) with
   their ports and data directories. The ones marked running come back when Lair
@@ -34,9 +40,12 @@ the server keeps running.
   viewer and a database IDE: CodeMirror editor with schema-aware completion,
   paginated and sortable results with CSV export, an entity-relationship
   diagram with draggable tables and a designer that adds columns without SQL.
+- **Agent tools** - `lair mcp` is an MCP server on stdio: agents list the
+  sites, ask the server's state and wake a site's dev server.
 - **Background app** - tray icon with the site list (each one opens in the
   browser), quick panels, restart and quit; single instance; open at login on
-  Linux.
+  Linux. The server also runs without the window: `lair serve` under a systemd
+  user unit (`lair daemon install`), answering at `run/laird.sock`.
 - **First run** - a welcome dialog installs the runtimes, Composer, the shims
   and the certificate, registers the sites and starts the server.
 - **English and Spanish** UI.
@@ -110,10 +119,14 @@ once a site exists.
 │       └── lair/              # API bridge, types and the shared store
 ├── src-tauri/                 # Rust backend
 │   ├── src/
-│   │   ├── lib.rs             # Builder, app state and window lifecycle
+│   │   ├── lib.rs             # Builder, app state, window lifecycle and the CLI entry
 │   │   ├── main.rs            # Binary entry point
 │   │   ├── commands.rs        # Every #[tauri::command]
-│   │   ├── server.rs          # PHP-FPM + Caddy + DNS
+│   │   ├── server.rs          # PHP-FPM + Caddy + DNS: plan, Caddyfile and start
+│   │   ├── devserver.rs       # Node.js dev servers (eager, or woken on request)
+│   │   ├── daemon.rs          # `lair serve` and its systemd user unit
+│   │   ├── exec.rs            # `lair exec`: the shims' version resolution
+│   │   ├── mcp.rs             # MCP server on stdio (`lair mcp`)
 │   │   ├── sites.rs           # Project discovery and site registry
 │   │   ├── certs.rs           # Local CA and per-site certificates
 │   │   ├── binaries/          # Runtime manifest, catalog, install, shims, Composer
@@ -128,6 +141,10 @@ once a site exists.
 │   │   └── autostart.rs       # Login item (Linux/XDG autostart)
 │   ├── capabilities/          # Tauri permission grants
 │   └── tauri.conf.json        # Product name, window, CSP, bundling
+├── caddy/                     # Lair's own Caddy modules (Go)
+│   ├── cert/                  # tls.get_certificate.lair: on-demand certificates
+│   └── wake/                  # http.handlers.lair_wake: start a dev server on request
+├── scripts/                   # build-caddy.sh and the click diagnostic
 └── .github/workflows/release.yml
 ```
 
@@ -143,15 +160,39 @@ server.
 
 1. `sites::sync` scans `~/Lair`, detects each project's framework and document
    root, and registers it as a site (`<name>.test`, collision-suffixed).
-2. `server::caddyfile` renders one Caddy block per site: HTTPS with the site's
-   certificate, `php_fastcgi` to the PHP version's Unix socket, `file_server`,
-   and an HTTP redirect block.
-3. `server::start` launches the DNS responder (port 53, or the port
+2. `server::plan` builds what the server needs: a route per site and proxy
+   (every subdomain level of its names, the Xdebug pool when the debugger is
+   on), the FPM binaries and the Node.js dev servers.
+3. `server::caddyfile` renders it: HTTPS with the site's certificate (or one
+   issued on demand by Lair's Caddy module), a loopback-only guard,
+   `php_fastcgi` to the PHP version's Unix socket (or `lair_wake` +
+   `reverse_proxy` to a dev server), `file_server`, and an HTTP redirect block.
+4. `server::start` launches the DNS responder (port 53, or the port
    systemd-resolved already points at), one PHP-FPM master per PHP version
-   (each started with its runtime's `php.ini` and a prepended script that
-   captures `dump()`/`dd()`), and Caddy on ports 80/443. On Linux it first runs
-   the privileged step (`setcap cap_net_bind_service` on the Caddy binary plus a
-   systemd-resolved drop-in for the local TLD) through polkit.
+   (each started with its runtime's `php.ini` and the managed ini layers, plus
+   a prepended script that captures `dump()`/`dd()`), the Xdebug pool, the dev
+   servers, and Caddy on ports 80/443. On Linux it first runs the privileged
+   step (`setcap cap_net_bind_service` on the Caddy binary, a systemd-resolved
+   drop-in for the local TLD and, under SELinux, the DNS port label) through
+   polkit.
+
+### The background daemon
+
+`lair serve` runs the same server without the window: it loads settings, sites
+and certificates, starts everything and answers `run/laird.sock` (`status`,
+`stop`) until SIGTERM. `lair daemon install|uninstall|start|stop|status` manages
+its systemd user unit (`laird.service`), and the app refuses to start a second
+server while it runs.
+
+### Lair's own Caddy modules
+
+`caddy/` is a Go module with two Caddy plugins: `tls.get_certificate.lair`
+(issues certificates on demand from Lair's CA for any name under the TLD,
+loopback clients only) and `http.handlers.lair_wake` (tells Lair a site is
+wanted over `run/wake.sock` and shows a starting page until the dev server
+answers). `scripts/build-caddy.sh` builds them into a Caddy binary with
+`xcaddy`; the app detects them at startup (`list-modules`) and falls back to
+static certificates and eager dev servers when the binary is stock.
 
 ### Data and files
 
@@ -163,11 +204,12 @@ server.
 | `~/.local/share/lair/runtimes/` | Installed PHP/Node/FrankenPHP versions, `default` markers |
 | `~/.local/share/lair/services/` | Installed service packages (databases, caches…) |
 | `~/.local/share/lair/services-data/` | Their data directories |
-| `~/.local/share/lair/config/<kind>/<version>/php.ini` | Per-runtime PHP configuration |
+| `~/.local/share/lair/config/<kind>/<version>/php.ini` | Per-runtime PHP configuration (the user's) |
+| `~/.local/share/lair/config/<kind>/<version>/conf.d*/` | Managed ini layers: extensions, pcov (CLI), Xdebug (debug pool) |
 | `~/.local/share/lair/cache/binaries/` | Downloaded manifests and archives |
 | `~/.local/share/lair/certs/` | Lair's CA and the per-site certificates |
-| `~/.local/share/lair/server/` | Caddyfile, Caddy storage and logs |
-| `~/.local/share/lair/run/` | PHP-FPM sockets and pid files |
+| `~/.local/share/lair/server/` | Caddyfile, Caddy storage, logs and dev server logs |
+| `~/.local/share/lair/run/` | PHP-FPM sockets and pid files, `wake.sock` and `laird.sock` |
 | `~/.local/share/lair/mail/` | Captured mail |
 | `~/.local/share/lair/dumps/` | Captured `dump()`/`dd()` entries |
 | `~/.local/share/lair/debugger.json` | Debugger port, IDE and breakpoints |
@@ -177,6 +219,7 @@ server.
 
 ```bash
 cd src-tauri && cargo test    # Rust unit tests (server, DNS, sites, databases, dumps…)
+cd caddy && go test ./...     # Lair's Caddy modules
 bun run typecheck            # tsc for both projects
 bun run lint                 # ESLint
 bun run build                # the production frontend build

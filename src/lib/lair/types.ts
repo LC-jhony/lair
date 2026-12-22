@@ -44,11 +44,13 @@ export type Site = {
   nodeVersion: string
   servedBy: "FrankenPHP" | "PHP-FPM"
   reverb: boolean
+  reverbPort?: number
   share: boolean
   shareUrl?: string
   laravelBoost: boolean
   https?: boolean
   http?: boolean
+  handlers?: string
   status: DaemonStatus
   worktrees: Worktree[]
   proxies: Proxy[]
@@ -88,6 +90,8 @@ export type Service = {
 
 export type LairConfig = {
   domain: string
+  httpPort: number
+  httpsPort: number
   dataDir: string
   openAtLogin: boolean
   language: string

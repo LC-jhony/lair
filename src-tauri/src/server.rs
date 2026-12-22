@@ -36,6 +36,34 @@ pub struct Route {
     /// The upstream of a site served by its own server (a dev server or a
     /// proxy) instead of PHP: Caddy reverse-proxies to it.
     pub upstream: Option<String>,
+    /// Set when the site can't be served yet: Caddy answers with a page that
+    /// explains it instead of a broken site (or an error for every site).
+    pub problem: Option<Problem>,
+    /// Caddy directives from the site's settings, included before Lair's
+    /// dispatch (validated with `caddy adapt` when they are saved).
+    pub handlers: String,
+    /// The site's Reverb upstream: its WebSocket and broadcast requests are
+    /// proxied there.
+    pub reverb: Option<String>,
+}
+
+/// Why a site answers with a page instead of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// No PHP is installed, or the site's version isn't.
+    MissingPhp,
+    /// The document root doesn't exist.
+    MissingRoot,
+}
+
+impl Problem {
+    /// The page Caddy serves for it (see [`pages`]).
+    fn page(self) -> &'static str {
+        match self {
+            Self::MissingPhp => PHP_MISSING_PAGE,
+            Self::MissingRoot => ROOT_MISSING_PAGE,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -130,12 +158,24 @@ fn addresses(scheme: &str, hosts: &[String]) -> String {
         .join(", ")
 }
 
+/// Caddy's admin endpoint: a private unix socket, so the daemon can swap the
+/// configuration in place: no port, nothing other users can reach.
+pub fn admin_socket(data_dir: &Path) -> PathBuf {
+    data_dir.join("run").join("caddy-admin.sock")
+}
+
+fn admin_address(data_dir: &Path) -> String {
+    // "unix/" plus the path (which starts with "/").
+    format!("unix/{}", admin_socket(data_dir).display())
+}
+
 /// The Caddyfile for the running sites: HTTPS with the site's own certificate
 /// (or one issued on demand when the Caddy build has Lair's module), and HTTP
 /// redirecting to it.
 pub fn caddyfile(data_dir: &Path, routes: &[Route], ports: Ports, modules: Modules) -> String {
     let mut out = format!(
-        "{{\n\tadmin off\n\tpersist_config off\n\tauto_https disable_certs\n\tskip_install_trust\n\torder abort first\n\thttp_port {}\n\thttps_port {}\n\tstorage file_system {}\n\tlog {{\n\t\toutput file {}\n\t\tlevel WARN\n\t}}\n}}\n\n(lair_site) {{\n\t@remote not client_ip 127.0.0.0/8 ::1\n\tabort @remote\n}}\n",
+        "{{\n\tadmin {}\n\tpersist_config off\n\tauto_https disable_certs\n\tskip_install_trust\n\torder abort first\n\thttp_port {}\n\thttps_port {}\n\tstorage file_system {}\n\tlog {{\n\t\toutput file {}\n\t\tlevel WARN\n\t}}\n}}\n\n(lair_site) {{\n\t@remote not client_ip 127.0.0.0/8 ::1\n\tabort @remote\n\tencode zstd gzip\n}}\n",
+        admin_address(data_dir),
         ports.http,
         ports.https,
         quote(data_dir.join("server").join("caddy").display().to_string()),
@@ -146,30 +186,36 @@ pub fn caddyfile(data_dir: &Path, routes: &[Route], ports: Ports, modules: Modul
         let socket = socket(data_dir, &route.php_version);
         let root = quote(route.root.display().to_string());
         let names = hosts(&route.address);
-        let serve = serve_block(route, &socket, &root, modules);
+        let serve = serve_block(data_dir, route, &socket, &root, modules);
 
         if route.https {
-            let tls = if modules.certs {
-                "\ttls {\n\t\tget_certificate lair\n\t}\n".to_string()
-            } else {
-                format!(
-                    "\ttls {} {}\n",
-                    quote(route.cert.display().to_string()),
-                    quote(route.key.display().to_string())
-                )
-            };
-
             out.push_str(&format!(
-                "\n{} {{\n\timport lair_site\n{serve}{tls}}}\n",
+                "\n{} {{\n\timport lair_site\n{serve}{}}}\n",
                 addresses("https", &names),
+                tls_block(route, modules),
+            ));
+        } else if route.http {
+            // HTTPS is off for the site, but the name still answers there with
+            // a page that says so, instead of a failed handshake.
+            out.push_str(&format!(
+                "\n{} {{\n\timport lair_site\n{}{}}}\n",
+                addresses("https", &names),
+                page(data_dir, SECURE_PAGE, 200, "\t"),
+                tls_block(route, modules),
             ));
         }
 
         if route.http {
             if route.https {
-                // HTTP only redirects when the site also answers HTTPS.
+                // HTTP only redirects when the site also answers HTTPS, to the
+                // HTTPS port when it isn't the default one.
+                let port = if ports.https == 443 {
+                    String::new()
+                } else {
+                    format!(":{}", ports.https)
+                };
                 out.push_str(&format!(
-                    "\n{} {{\n\timport lair_site\n\tredir https://{{host}}{{uri}} 308\n}}\n",
+                    "\n{} {{\n\timport lair_site\n\tredir https://{{host}}{port}{{uri}} 308\n}}\n",
                     addresses("http", &names)
                 ));
             } else {
@@ -181,38 +227,239 @@ pub fn caddyfile(data_dir: &Path, routes: &[Route], ports: Ports, modules: Modul
         }
     }
 
+    // Any other name gets a page that says it isn't a site, instead of a
+    // connection error. HTTPS needs a certificate for an arbitrary name, which
+    // only Lair's own Caddy module issues.
+    let page = not_found(data_dir);
+    out.push_str(&format!(
+        "\nhttp://:{} {{\n\timport lair_site\n{page}}}\n",
+        ports.http
+    ));
+
+    if modules.certs {
+        out.push_str(&format!(
+            "\nhttps://:{} {{\n\timport lair_site\n\ttls {{\n\t\tget_certificate lair\n\t}}\n{page}}}\n",
+            ports.https
+        ));
+    }
+
     out
 }
 
-/// What serves a site: its root and PHP, with the Xdebug pool for the
-/// requests that ask for Xdebug, or a reverse proxy to the site's own server
-/// (woken on request when the Caddy build has the handler).
-fn serve_block(route: &Route, socket: &Path, root: &str, modules: Modules) -> String {
-    if let Some(upstream) = &route.upstream {
-        let mut block = String::new();
+/// The TLS of a site's HTTPS blocks: certificates issued on demand by Lair's
+/// module when the Caddy build has it, the site's own files otherwise.
+fn tls_block(route: &Route, modules: Modules) -> String {
+    if modules.certs {
+        "\ttls {\n\t\tget_certificate lair\n\t}\n".to_string()
+    } else {
+        format!(
+            "\ttls {} {}\n",
+            quote(route.cert.display().to_string()),
+            quote(route.key.display().to_string())
+        )
+    }
+}
 
+/// The file Caddy serves for names or sites it can't serve.
+const NOT_FOUND_PAGE: &str = "not-found.html";
+const PHP_MISSING_PAGE: &str = "php-missing.html";
+const ROOT_MISSING_PAGE: &str = "root-missing.html";
+const UPSTREAM_DOWN_PAGE: &str = "upstream-down.html";
+const SECURE_PAGE: &str = "https-off.html";
+
+/// Where Caddy's own pages live.
+fn pages_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("server").join("pages")
+}
+
+/// The body of a page Caddy serves itself, indented: the pages directory, the
+/// file, and a file server that answers with `status`, never cached.
+fn page(data_dir: &Path, file: &str, status: u16, indent: &str) -> String {
+    format!(
+        "{indent}root * {}\n{indent}rewrite * /{file}\n{indent}header Cache-Control no-store\n{indent}file_server {{\n{indent}\tstatus {status}\n{indent}}}\n",
+        quote(pages_dir(data_dir).display().to_string())
+    )
+}
+
+/// The page for names that aren't a site: a 404 that says so.
+fn not_found(data_dir: &Path) -> String {
+    page(data_dir, NOT_FOUND_PAGE, 404, "\t")
+}
+
+/// One of Caddy's own pages: Lair's mark, the title and the same line in
+/// English and Spanish.
+fn page_html(title: &str, english: &str, spanish: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <style>
+      :root {{ color-scheme: light dark; }}
+      body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
+             font-family: system-ui, sans-serif; background: Canvas; color: CanvasText; }}
+      main {{ max-width: 26rem; padding: 2rem; text-align: center; }}
+      .logo {{ width: 3.25rem; height: 3.25rem; margin: 0 auto 1.25rem; border-radius: .85rem;
+              background: #dc2626; color: #fff; font-size: 1.6rem; font-weight: 700;
+              display: grid; place-items: center; }}
+      h1 {{ font-size: 1.2rem; margin: 0 0 .6rem; }}
+      p {{ margin: 0 0 .4rem; line-height: 1.6; opacity: .7; }}
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="logo">L</div>
+      <h1>{title}</h1>
+      <p>{english}</p>
+      <p lang="es">{spanish}</p>
+    </main>
+  </body>
+</html>
+"#
+    )
+}
+
+/// Writes the pages Caddy serves itself, before the server (re)starts.
+fn write_pages(server_dir: &Path) -> Result<(), String> {
+    let pages = server_dir.join("pages");
+    fs::create_dir_all(&pages).map_err(|error| error.to_string())?;
+
+    let files = [
+        (
+            NOT_FOUND_PAGE,
+            page_html(
+                "No site at this address",
+                "This name isn't registered in Lair. Add the project in Settings → Sites, or check the address.",
+                "No hay ningún sitio en esta dirección. Añade el proyecto en Ajustes → Sitios, o revisa la dirección.",
+            ),
+        ),
+        (
+            PHP_MISSING_PAGE,
+            page_html(
+                "No PHP yet",
+                "This site needs PHP, and none is installed. Install a PHP version in Settings → PHP.",
+                "Este sitio necesita PHP y no hay ninguno instalado. Instala una versión de PHP en Ajustes → PHP.",
+            ),
+        ),
+        (
+            ROOT_MISSING_PAGE,
+            page_html(
+                "Nothing to serve",
+                "This site's document root doesn't exist. Check the project and its root in Settings → Sites.",
+                "La raíz del documento de este sitio no existe. Revisa el proyecto y su raíz en Ajustes → Sitios.",
+            ),
+        ),
+        (
+            UPSTREAM_DOWN_PAGE,
+            page_html(
+                "The site's server isn't answering",
+                "Its development server didn't start. Check the logs in Settings → Logs.",
+                "Su servidor de desarrollo no arrancó. Revisa los logs en Ajustes → Logs.",
+            ),
+        ),
+        (
+            SECURE_PAGE,
+            page_html(
+                "HTTPS is off for this site",
+                "Turn it on in Settings → Sites to serve the app over HTTPS.",
+                "Actívalo en Ajustes → Sitios para servir la app por HTTPS.",
+            ),
+        ),
+    ];
+
+    for (name, html) in files {
+        fs::write(pages.join(name), html).map_err(|error| error.to_string())?;
+    }
+
+    Ok(())
+}
+
+/// What serves a site: its root and PHP, with the Xdebug pool for the
+/// requests that ask for Xdebug, a reverse proxy to the site's own server
+/// (woken on request when the Caddy build has the handler), or a page
+/// explaining why it isn't served.
+fn serve_block(
+    data_dir: &Path,
+    route: &Route,
+    socket: &Path,
+    root: &str,
+    modules: Modules,
+) -> String {
+    if let Some(problem) = route.problem {
+        return page(data_dir, problem.page(), 503, "\t");
+    }
+
+    let mut body = String::new();
+
+    // Reverb owns the site's WebSockets and broadcasts, ahead of everything.
+    if let Some(reverb) = &route.reverb {
+        body.push_str(&reverb_block(reverb));
+    }
+
+    if let Some(upstream) = &route.upstream {
         if modules.wake && !route.site.is_empty() {
-            block.push_str(&format!("\tlair_wake {}\n", quote(&route.site)));
+            body.push_str(&format!("\tlair_wake {}\n", quote(&route.site)));
         }
         // WebSocket upgrades (a dev server's hot reload) pass through.
-        block.push_str(&format!("\treverse_proxy {}\n", quote(upstream)));
-        return block;
+        body.push_str(&format!("\treverse_proxy {}\n", quote(upstream)));
+        // A dev server that didn't start: a page saying so, not a bare 502
+        // (only Caddy's own 502, never the upstream's response).
+        body.push_str(&format!(
+            "\thandle_errors 502 {{\n{}\t}}\n",
+            page(data_dir, UPSTREAM_DOWN_PAGE, 502, "\t\t")
+        ));
+    } else {
+        body.push_str(&format!("\troot * {root}\n"));
+
+        match &route.xdebug {
+            Some(xdebug) => body.push_str(&format!(
+                "\t@xdebug expression `{}`\n\thandle @xdebug {{\n\t\tphp_fastcgi unix/{}\n\t}}\n\thandle {{\n\t\tphp_fastcgi unix/{}\n\t}}\n",
+                xdebug_expression(),
+                xdebug.display(),
+                socket.display()
+            )),
+            None => body.push_str(&format!("\tphp_fastcgi unix/{}\n", socket.display())),
+        }
+
+        body.push_str("\tfile_server\n");
     }
 
-    let mut block = format!("\troot * {root}\n");
+    let handlers = route.handlers.trim();
 
-    match &route.xdebug {
-        Some(xdebug) => block.push_str(&format!(
-            "\t@xdebug expression `{}`\n\thandle @xdebug {{\n\t\tphp_fastcgi unix/{}\n\t}}\n\thandle {{\n\t\tphp_fastcgi unix/{}\n\t}}\n",
-            xdebug_expression(),
-            xdebug.display(),
-            socket.display()
-        )),
-        None => block.push_str(&format!("\tphp_fastcgi unix/{}\n", socket.display())),
+    if handlers.is_empty() {
+        return body;
     }
 
-    block.push_str("\tfile_server\n");
-    block
+    // A route keeps the written order: the site's handlers run before Lair's
+    // dispatch (a bare block would sort them by Caddy's directive order).
+    let mut inner = String::new();
+
+    for line in handlers.lines() {
+        inner.push_str(&format!("\t\t{line}\n"));
+    }
+
+    for line in body.lines() {
+        inner.push_str(&format!("\t{line}\n"));
+    }
+
+    format!("\troute {{\n{inner}\t}}\n")
+}
+
+/// The requests a Reverb server owns: WebSocket connections and the signed
+/// broadcast API on /app/* and /apps/*. Other requests there stay the app's.
+fn reverb_request() -> &'static str {
+    r#"{http.request.header.Upgrade}.matches("(?i)^websocket$") || ({query.protocol} != "" && {query.client} != "") || {query.auth_signature} != """#
+}
+
+/// The handle that sends the site's Reverb requests to its Reverb server.
+fn reverb_block(upstream: &str) -> String {
+    format!(
+        "\t@reverb {{\n\t\tpath /app/* /apps/*\n\t\texpression `{}`\n\t}}\n\thandle @reverb {{\n\t\treverse_proxy {}\n\t}}\n",
+        reverb_request(),
+        quote(upstream)
+    )
 }
 
 /// The PHP-FPM configuration of one PHP version: a single pool for every site
@@ -443,6 +690,36 @@ pub fn resolved_content(tld: &str, dns_port: u16) -> String {
     format!("# Managed by Lair\n[Resolve]\nDNS=127.0.0.1:{dns_port}\nDomains=~{tld}\n")
 }
 
+/// The lines that delimit Lair's block in /etc/hosts: everything between
+/// them is Lair's, the rest of the file is the user's.
+const HOSTS_START: &str = "# Managed by Lair";
+const HOSTS_END: &str = "# End of Lair";
+
+/// The block Lair keeps in /etc/hosts: every served name mapped to loopback.
+///
+/// systemd-resolved refuses DNS lookups while no network link is up, even for
+/// the local TLD it routes to Lair's own DNS server, so the sites would not
+/// resolve offline. /etc/hosts is consulted first and needs no network.
+/// /etc/hosts has no wildcards: only the exact names are listed, so deeper
+/// subdomains still depend on the DNS server.
+pub fn hosts_content(routes: &[Route]) -> String {
+    let mut names: Vec<&str> = routes.iter().map(|route| route.address.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+
+    let mut out = String::from(HOSTS_START);
+
+    for name in names {
+        out.push_str("\n127.0.0.1 ");
+        out.push_str(name);
+    }
+
+    out.push('\n');
+    out.push_str(HOSTS_END);
+    out.push('\n');
+    out
+}
+
 /// Whether SELinux is on (enforcing or permissive), as on Fedora: its policy
 /// only lets systemd-resolved query DNS-labelled ports, and Lair's isn't one
 /// until it is labelled.
@@ -456,20 +733,21 @@ fn has_command(name: &str) -> bool {
     })
 }
 
-/// The administrator step: bind 80/443 for the web server, point the local
-/// TLD at Lair's DNS server, and under SELinux label that port (dns_port_t)
-/// so systemd-resolved may query it. `$1` is FrankenPHP, `$2` the resolved
-/// drop-in and `$3` the DNS port.
+/// The administrator step: point the local TLD at Lair's DNS server, keep the
+/// served names in /etc/hosts (they must resolve with no network link), and
+/// under SELinux label that port (dns_port_t) so systemd-resolved may query
+/// it. `$1` is the resolved drop-in, `$2` the DNS port and `$3` the /etc/hosts
+/// block.
 fn privileged_script(selinux: bool) -> String {
     let mut script = String::from(
-        "setcap cap_net_bind_service=+ep \"$1\" && install -D -m 644 \"$2\" /etc/systemd/resolved.conf.d/lair.conf && systemctl restart systemd-resolved",
+        "install -D -m 644 \"$1\" /etc/systemd/resolved.conf.d/lair.conf && systemctl restart systemd-resolved && { { sed '/^# Managed by Lair$/,/^# End of Lair$/d' /etc/hosts 2>/dev/null; [ -z \"$(tail -c 1 /etc/hosts 2>/dev/null)\" ] || echo; cat \"$3\"; } > /etc/hosts.lair && cat /etc/hosts.lair > /etc/hosts && rm -f /etc/hosts.lair; }",
     );
 
     if selinux {
         for proto in ["tcp", "udp"] {
             // -a fails when the port is labelled already (an earlier setup): -m relabels it.
             script.push_str(&format!(
-                " && {{ semanage port -a -t dns_port_t -p {proto} \"$3\" 2>/dev/null || semanage port -m -t dns_port_t -p {proto} \"$3\"; }}"
+                " && {{ semanage port -a -t dns_port_t -p {proto} \"$2\" 2>/dev/null || semanage port -m -t dns_port_t -p {proto} \"$2\"; }}"
             ));
         }
     }
@@ -477,15 +755,10 @@ fn privileged_script(selinux: bool) -> String {
     script
 }
 
-/// Gives the web server permission to bind 80/443 and points the local TLD at
-/// Lair's DNS server, asking for the administrator password once through
-/// polkit. Skips the prompt when both are already in place.
-pub fn privileged(
-    data_dir: &Path,
-    frankenphp: &Path,
-    tld: &str,
-    dns_port: u16,
-) -> Result<(), String> {
+/// Points the local TLD at Lair's DNS server and keeps the served names in
+/// /etc/hosts, asking for the administrator password once through polkit.
+/// Skips the prompt when all of it is already in place.
+pub fn privileged(data_dir: &Path, hosts: &str, tld: &str, dns_port: u16) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         return Err("the privileged setup is only implemented on Linux".to_string());
     }
@@ -496,19 +769,17 @@ pub fn privileged(
         .map_err(|error| error.to_string())?;
     fs::write(&resolved, &content).map_err(|error| error.to_string())?;
 
-    let binary = frankenphp.to_string_lossy().to_string();
-    let has_cap = std::process::Command::new("getcap")
-        .arg(&binary)
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout).contains("cap_net_bind_service")
-        })
-        .unwrap_or(false);
+    let hosts_file = data_dir.join("server").join("hosts");
+    fs::write(&hosts_file, hosts).map_err(|error| error.to_string())?;
+
     let resolved_ok = fs::read_to_string("/etc/systemd/resolved.conf.d/lair.conf")
         .map(|current| current == content)
         .unwrap_or(false);
+    let hosts_ok = fs::read_to_string("/etc/hosts")
+        .map(|current| current.contains(hosts))
+        .unwrap_or(false);
 
-    if has_cap && resolved_ok {
+    if resolved_ok && hosts_ok {
         return Ok(());
     }
 
@@ -529,9 +800,9 @@ pub fn privileged(
             "-c",
             &script,
             "sh",
-            &binary,
             &resolved.to_string_lossy(),
             &dns_port.to_string(),
+            &hosts_file.to_string_lossy(),
         ])
         .stdin(Stdio::null())
         .status()
@@ -539,31 +810,53 @@ pub fn privileged(
 
     if !status.success() {
         return Err(
-            "the administrator step was cancelled: ports 80/443 and the .test domain need it"
-                .to_string(),
+            "the administrator step was cancelled: the local domain needs it".to_string(),
         );
     }
 
     Ok(())
 }
 
-/// Removes Lair's DNS drop-in and its SELinux port label, when present: the
-/// uninstall's system change, alongside the certificate's.
+/// Removes Lair's DNS drop-in, its SELinux port label and its /etc/hosts
+/// block, when present: the uninstall's system changes, alongside the
+/// certificate's.
 pub fn remove_resolved() -> Result<(), String> {
     let file = "/etc/systemd/resolved.conf.d/lair.conf";
-    let Ok(text) = fs::read_to_string(file) else {
+    let text = fs::read_to_string(file).ok();
+    let hosts_block = fs::read_to_string("/etc/hosts")
+        .map(|hosts| hosts.contains(HOSTS_START))
+        .unwrap_or(false);
+
+    if text.is_none() && !hosts_block {
         return Ok(());
-    };
+    }
 
-    let port = dns_port_from_conf(&text).unwrap_or(DNS_PORT);
-    let mut script = format!("rm -f {file} && systemctl restart systemd-resolved");
+    let mut script = String::new();
 
-    if selinux() && has_command("semanage") {
-        for proto in ["tcp", "udp"] {
-            script.push_str(&format!(
-                "; semanage port -d -p {proto} {port} 2>/dev/null || true"
-            ));
+    if let Some(text) = &text {
+        let port = dns_port_from_conf(text).unwrap_or(DNS_PORT);
+        script.push_str(&format!(
+            "rm -f {file} && systemctl restart systemd-resolved"
+        ));
+
+        if selinux() && has_command("semanage") {
+            for proto in ["tcp", "udp"] {
+                script.push_str(&format!(
+                    "; semanage port -d -p {proto} {port} 2>/dev/null || true"
+                ));
+            }
         }
+    }
+
+    if hosts_block {
+        if !script.is_empty() {
+            script.push_str("; ");
+        }
+        // Rewrite through the original file (cat >) so its inode, mode and
+        // SELinux label survive, instead of sed -i's rename.
+        script.push_str(
+            "{ sed '/^# Managed by Lair$/,/^# End of Lair$/d' /etc/hosts; } > /etc/hosts.lair && cat /etc/hosts.lair > /etc/hosts && rm -f /etc/hosts.lair",
+        );
     }
 
     let status = std::process::Command::new("timeout")
@@ -600,9 +893,15 @@ pub struct Running {
     pub ports: Ports,
     pub sites: usize,
     pub dns_port: u16,
+    /// The local TLD the DNS server answers for.
+    pub tld: String,
+    /// The DBGp port the Xdebug pool's ini connects to.
+    pub xdebug_port: u16,
     dns: tokio::task::JoinHandle<()>,
     dns_stop: tokio::sync::watch::Sender<bool>,
     fpm: Vec<(String, tokio::process::Child)>,
+    /// The sites' Reverb servers: their process, to stop with the server.
+    reverb: Vec<(Reverb, tokio::process::Child)>,
     /// The sites' dev servers: started eagerly, or woken on request.
     pub devs: std::sync::Arc<crate::devserver::Supervisor>,
     wake: Option<(
@@ -618,6 +917,19 @@ impl Running {
         self.caddy.try_wait().ok().flatten().is_none()
     }
 
+    /// The labels of the PHP pools it runs (`8.5.13`, `8.5.13 (xdebug)`).
+    pub fn pools(&self) -> Vec<&str> {
+        self.fpm
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect()
+    }
+
+    /// The Reverb servers it runs.
+    pub fn reverbs(&self) -> Vec<&Reverb> {
+        self.reverb.iter().map(|(spec, _)| spec).collect()
+    }
+
     /// Kills the children without waiting, for the app's exit.
     pub fn kill_now(&mut self) {
         let _ = self.dns_stop.send(true);
@@ -625,6 +937,9 @@ impl Running {
         let _ = self.caddy.start_kill();
 
         for (_, child) in self.fpm.iter_mut() {
+            let _ = child.start_kill();
+        }
+        for (_, child) in self.reverb.iter_mut() {
             let _ = child.start_kill();
         }
         self.devs.kill_now();
@@ -639,6 +954,9 @@ impl Running {
         let _ = self.caddy.kill().await;
 
         for (_, mut child) in self.fpm {
+            let _ = child.kill().await;
+        }
+        for (_, mut child) in self.reverb {
             let _ = child.kill().await;
         }
         if let Some((task, stop)) = self.wake {
@@ -657,6 +975,17 @@ pub struct Plan {
     pub xdebug_fpm: BTreeMap<String, PathBuf>,
     pub xdebug_port: u16,
     pub dev: Vec<crate::devserver::Spec>,
+    pub reverb: Vec<Reverb>,
+}
+
+/// A site's Laravel Reverb server, started with the web server: the site's
+/// WebSocket connections and broadcasts are proxied to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reverb {
+    pub site: String,
+    pub dir: PathBuf,
+    pub php_version: String,
+    pub port: u16,
 }
 
 /// Plans the server for the sites: a route per site and proxy, the FPM
@@ -683,6 +1012,7 @@ pub fn plan(
     let mut routes = Vec::new();
     let mut fpm = BTreeMap::new();
     let mut xdebug_fpm = BTreeMap::new();
+    let mut reverb = Vec::new();
 
     for site in sites {
         // A Node.js site with a dev script is served by it, not by PHP.
@@ -703,29 +1033,55 @@ pub fn plan(
             default_php.clone()
         };
 
-        if upstream.is_none() && version.is_empty() {
-            return Err("PHP is not installed: configure it first".to_string());
-        }
-
-        let mut xdebug = None;
-
-        if upstream.is_none() {
-            let fpm_binary = crate::binaries::shims::runtime_binary(data_dir, "php", &version, "php-fpm")
-                .ok_or_else(|| format!("php-fpm {version} was not found"))?;
-
-            if xdebug_versions.contains(&version) {
-                xdebug_fpm.insert(version.clone(), fpm_binary.clone());
-                xdebug = Some(xdebug_socket(data_dir, &version));
-            }
-
-            fpm.insert(version.clone(), fpm_binary);
-        }
-
         let root = if site.document_root == "." || site.document_root.is_empty() {
             PathBuf::from(&site.path)
         } else {
             Path::new(&site.path).join(&site.document_root)
         };
+
+        let mut problem = None;
+        let mut xdebug = None;
+
+        if upstream.is_none() {
+            let fpm_binary = if version.is_empty() {
+                None
+            } else {
+                crate::binaries::shims::runtime_binary(data_dir, "php", &version, "php-fpm")
+            };
+
+            match fpm_binary {
+                Some(fpm_binary) => {
+                    if xdebug_versions.contains(&version) {
+                        xdebug_fpm.insert(version.clone(), fpm_binary.clone());
+                        xdebug = Some(xdebug_socket(data_dir, &version));
+                    }
+
+                    fpm.insert(version.clone(), fpm_binary);
+                }
+                // A page saying so, instead of an error that stops every site.
+                None => problem = Some(Problem::MissingPhp),
+            }
+        }
+
+        // A removed project would answer with an empty 404: say what's missing.
+        if problem.is_none() && !root.exists() {
+            problem = Some(Problem::MissingRoot);
+        }
+
+        // Laravel Reverb: the site's own WebSocket server, proxied here.
+        let reverb_upstream =
+            if site.reverb && site.reverb_port != 0 && problem.is_none() && !version.is_empty() {
+                reverb.push(Reverb {
+                    site: site.name.clone(),
+                    dir: PathBuf::from(&site.path),
+                    php_version: version.clone(),
+                    port: site.reverb_port,
+                });
+                Some(format!("http://127.0.0.1:{}", site.reverb_port))
+            } else {
+                None
+            };
+
         let (cert, key) = crate::certs::site_cert(data_dir, &site.address)?;
 
         routes.push(Route {
@@ -739,6 +1095,9 @@ pub fn plan(
             http: site.http,
             xdebug,
             upstream,
+            problem,
+            handlers: site.handlers.clone(),
+            reverb: reverb_upstream,
         });
 
         // Proxies are names of their own, served from a server of their own.
@@ -761,6 +1120,9 @@ pub fn plan(
                 http: site.http,
                 xdebug: None,
                 upstream: Some(proxy.target.clone()),
+                problem: None,
+                handlers: String::new(),
+                reverb: None,
             });
         }
     }
@@ -771,6 +1133,7 @@ pub fn plan(
         xdebug_fpm,
         xdebug_port: debug.port,
         dev,
+        reverb,
     })
 }
 
@@ -788,14 +1151,75 @@ pub struct Start<'a> {
     /// The Node.js sites' dev servers, started with the server and stopped
     /// with it.
     pub dev: &'a [crate::devserver::Spec],
+    /// The sites' Reverb servers, started with the server and stopped with it.
+    pub reverb: &'a [Reverb],
     /// The extra Caddy modules the web server binary has (see [`Modules`]).
     pub modules: Modules,
     pub tld: &'a str,
     pub ports: Ports,
-    /// Whether to run the administrator step (setcap + DNS drop-in). Tests
-    /// on high ports don't need it.
+    /// Whether to run the administrator step (the DNS drop-in and the
+    /// /etc/hosts block). Tests on high ports don't need it.
     pub privileged: bool,
 }
+
+/// Whether a process command line is one of Lair's server children (a
+/// FrankenPHP front or a PHP-FPM master) of this data directory.
+fn stale_server_process(cmdline: &str, marker: &str) -> bool {
+    cmdline.contains(marker) && (cmdline.contains("frankenphp") || cmdline.contains("php-fpm"))
+}
+
+/// Stops the children of a previous Lair that was killed without shutting
+/// down (a crash, a rebuilt dev app): they keep the ports and the FPM socket,
+/// so the new server would serve stale configs or fail to bind.
+#[cfg(target_os = "linux")]
+async fn stop_stale(data_dir: &Path) {
+    let marker = data_dir.join("server").display().to_string();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    let mut pids = Vec::new();
+
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+
+        if pid == std::process::id() {
+            continue;
+        }
+
+        let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+
+        if stale_server_process(&cmdline, &marker) {
+            log::info!("stopping a leftover server process {pid}: {cmdline}");
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            pids.push(pid);
+        }
+    }
+
+    // Give them a moment to release the ports and the socket.
+    for _ in 0..20 {
+        if pids
+            .iter()
+            .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn stop_stale(_data_dir: &Path) {}
 
 /// Starts DNS, one PHP-FPM per version and Caddy, after the privileged step.
 pub async fn start(options: Start<'_>) -> Result<Running, String> {
@@ -803,8 +1227,13 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
     let server_dir = data_dir.join("server");
     fs::create_dir_all(&server_dir).map_err(|error| error.to_string())?;
     fs::create_dir_all(data_dir.join("run")).map_err(|error| error.to_string())?;
+    write_pages(&server_dir)?;
 
-    // The dump()/dd() capture every request prepends.
+    stop_stale(data_dir).await;
+
+    // The dump()/dd() capture every request prepends, and the folder it
+    // appends to (the prepended script cannot create it).
+    fs::create_dir_all(data_dir.join("dumps")).map_err(|error| error.to_string())?;
     fs::write(server_dir.join("dump.php"), dump_script(data_dir))
         .map_err(|error| error.to_string())?;
 
@@ -814,18 +1243,16 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
         .map_err(|error| error.to_string())?
         .port();
 
-    // One administrator prompt the first time: 80/443 for the web server and
-    // the local TLD pointed at this DNS server.
+    // One administrator prompt the first time: the local TLD pointed at this
+    // DNS server and the names in /etc/hosts.
     if options.privileged {
         let data_dir = data_dir.to_path_buf();
-        let frankenphp = options.frankenphp.to_path_buf();
         let tld = options.tld.to_string();
+        let hosts = hosts_content(options.routes);
 
-        tokio::task::spawn_blocking(move || {
-            privileged(&data_dir, &frankenphp, &tld, dns_port)
-        })
-        .await
-        .map_err(|error| error.to_string())??;
+        tokio::task::spawn_blocking(move || privileged(&data_dir, &hosts, &tld, dns_port))
+            .await
+            .map_err(|error| error.to_string())??;
     }
 
     let (dns_stop, dns_stop_rx) = tokio::sync::watch::channel(false);
@@ -937,9 +1364,24 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
         devs.start_all();
     }
 
+    // The sites' Reverb servers: a failed one is logged, never fatal (the
+    // sites keep being served).
+    let mut reverb = Vec::new();
+
+    for spec in options.reverb {
+        match start_reverb(data_dir, &server_dir, spec) {
+            Ok(child) => reverb.push((spec.clone(), child)),
+            Err(error) => log::warn!("reverb: {error}"),
+        }
+    }
+
     let caddyfile = caddyfile(data_dir, options.routes, options.ports, options.modules);
     let caddyfile_path = server_dir.join("Caddyfile");
     fs::write(&caddyfile_path, caddyfile).map_err(|error| error.to_string())?;
+
+    // A leftover admin socket from a killed instance would make Caddy fail to
+    // bind (it refuses to listen on an existing file).
+    let _ = fs::remove_file(admin_socket(data_dir));
 
     let mut caddy = tokio::process::Command::new(options.frankenphp)
         .args(["run", "--config", &caddyfile_path.to_string_lossy()])
@@ -968,13 +1410,90 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
         ports: options.ports,
         sites: options.routes.len(),
         dns_port,
+        tld: options.tld.to_string(),
+        xdebug_port: options.xdebug_port,
         dns,
         dns_stop,
         fpm,
+        reverb,
         devs,
         wake,
         caddy,
     })
+}
+
+/// Starts a site's Reverb server: `php artisan reverb:start`, in the project.
+fn start_reverb(
+    data_dir: &Path,
+    server_dir: &Path,
+    spec: &Reverb,
+) -> Result<tokio::process::Child, String> {
+    let php = crate::binaries::shims::runtime_binary(data_dir, "php", &spec.php_version, "php")
+        .ok_or_else(|| format!("PHP {} was not found for {}", spec.php_version, spec.site))?;
+    let (ini, scan) = crate::binaries::config::ini_env(data_dir, "php", &spec.php_version, &[])
+        .map_err(|error| error.to_string())?;
+    let log = fs::File::create(server_dir.join(format!("reverb-{}.log", spec.site)))
+        .map_err(|error| error.to_string())?;
+    let stderr = log.try_clone().map_err(|error| error.to_string())?;
+    let port = format!("--port={}", spec.port);
+
+    tokio::process::Command::new(php)
+        .args([
+            "artisan",
+            "reverb:start",
+            "--host=127.0.0.1",
+            &port,
+            "--hostname=127.0.0.1",
+            "--no-interaction",
+        ])
+        .current_dir(&spec.dir)
+        .env("PHPRC", ini)
+        .env("PHP_INI_SCAN_DIR", scan)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr))
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("{}: {error}", spec.site))
+}
+
+/// Swaps Caddy's configuration in place through its admin socket, without
+/// stopping FPM, DNS or the dev servers: the pages being served are not cut.
+/// The caller falls back to a full restart when this fails.
+pub async fn reload(options: Start<'_>) -> Result<(), String> {
+    let data_dir = options.data_dir;
+    let server_dir = data_dir.join("server");
+    write_pages(&server_dir)?;
+
+    let caddyfile = caddyfile(data_dir, options.routes, options.ports, options.modules);
+    let caddyfile_path = server_dir.join("Caddyfile");
+    fs::write(&caddyfile_path, caddyfile).map_err(|error| error.to_string())?;
+
+    // The same CLI as `run`: it adapts the Caddyfile (validating it) and posts
+    // the JSON to the admin endpoint the file declares.
+    let output = tokio::process::Command::new(options.frankenphp)
+        .args(["reload", "--config", &caddyfile_path.to_string_lossy()])
+        .env("LAIR_HOME", data_dir)
+        .env("LAIR_TLD", options.tld)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| format!("frankenphp reload: {error}"))?;
+
+    if !output.status.success() {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Err(format!(
+            "the web server did not reload ({}): {}",
+            output.status,
+            text.trim()
+        ));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -993,6 +1512,9 @@ mod tests {
             http: true,
             xdebug: None,
             upstream: None,
+            problem: None,
+            handlers: String::new(),
+            reverb: None,
         }
     }
 
@@ -1035,6 +1557,65 @@ mod tests {
     }
 
     #[test]
+    fn hosts_block_lists_every_served_name_once() {
+        let block = hosts_content(&[
+            route("acme.test"),
+            route("api.acme.test"),
+            route("acme.test"),
+        ]);
+
+        assert!(block.starts_with("# Managed by Lair\n"), "{block}");
+        assert!(block.trim_end().ends_with("# End of Lair"), "{block}");
+        assert_eq!(block.matches("127.0.0.1 acme.test").count(), 1, "{block}");
+        assert!(block.contains("127.0.0.1 api.acme.test"), "{block}");
+        // /etc/hosts has no wildcards, unlike the Caddyfile's names.
+        assert!(!block.contains('*'), "{block}");
+    }
+
+    #[test]
+    fn only_the_servers_own_children_are_stale() {
+        let marker = "/home/me/.local/share/lair/server";
+
+        assert!(stale_server_process(
+            "/home/me/.local/share/lair/runtimes/frankenphp/8.5.14/bin/frankenphp run --config /home/me/.local/share/lair/server/Caddyfile",
+            marker
+        ));
+        assert!(stale_server_process(
+            "php-fpm: master process (/home/me/.local/share/lair/server/fpm-8.5.14.conf)",
+            marker
+        ));
+        // Something else of the user's, or another data directory.
+        assert!(!stale_server_process(
+            "vim /home/me/.local/share/lair/server/Caddyfile",
+            marker
+        ));
+        assert!(!stale_server_process(
+            "frankenphp run --config /other/lair/server/Caddyfile",
+            marker
+        ));
+    }
+
+    #[test]
+    fn caddyfile_gives_the_admin_api_a_private_socket() {
+        let ports = Ports {
+            http: 8080,
+            https: 8443,
+        };
+        let text = caddyfile(
+            Path::new("/data"),
+            &[route("acme.test")],
+            ports,
+            Modules::default(),
+        );
+
+        assert!(
+            text.contains("admin unix//data/run/caddy-admin.sock"),
+            "{text}"
+        );
+        assert!(!text.contains("admin off"), "{text}");
+    }
+
+    #[test]
     fn caddyfile_routes_each_site_to_its_pool_over_https() {
         let ports = Ports {
             http: 80,
@@ -1052,6 +1633,19 @@ mod tests {
     }
 
     #[test]
+    fn the_http_redirect_carries_the_https_port_when_it_is_not_443() {
+        let ports = Ports {
+            http: 8080,
+            https: 8443,
+        };
+        let text = caddyfile(Path::new("/data"), &[route("acme.test")], ports, Modules::default());
+
+        assert!(text.contains("redir https://{host}:8443{uri} 308"), "{text}");
+        assert!(text.contains("http_port 8080"), "{text}");
+        assert!(text.contains("https_port 8443"), "{text}");
+    }
+
+    #[test]
     fn caddyfile_honours_the_http_and_https_switches() {
         let ports = Ports {
             http: 80,
@@ -1061,9 +1655,11 @@ mod tests {
         let mut http_only = route("acme.test");
         http_only.https = false;
         let text = caddyfile(Path::new("/data"), &[http_only], ports, Modules::default());
-        assert!(!text.contains("https://acme.test"), "{text}");
         assert!(text.contains("http://acme.test"));
         assert!(!text.contains("redir"), "no redirect when HTTPS is off");
+        // The name still answers over HTTPS, with a page saying it is off.
+        assert!(text.contains("https://acme.test"), "{text}");
+        assert!(text.contains("rewrite * /https-off.html"), "{text}");
 
         let mut off = route("acme.test");
         off.http = false;
@@ -1094,7 +1690,9 @@ mod tests {
         assert!(text.contains("order abort first"));
         assert!(text.contains("@remote not client_ip 127.0.0.0/8 ::1"));
         assert!(text.contains("abort @remote"));
-        assert_eq!(text.matches("import lair_site").count(), 2, "{text}");
+        // The site over HTTPS, its HTTP redirect, and the HTTP catch-all.
+        assert_eq!(text.matches("import lair_site").count(), 3, "{text}");
+        assert!(text.contains("encode zstd gzip"), "{text}");
     }
 
     #[test]
@@ -1107,9 +1705,33 @@ mod tests {
         proxied.upstream = Some("http://127.0.0.1:22123".to_string());
 
         let text = caddyfile(Path::new("/data"), &[proxied], ports, Modules::default());
-        assert!(text.contains("reverse_proxy \"http://127.0.0.1:22123\""), "{text}");
+        // The site's own block, before the catch-all for unknown names.
+        let site = text.split("\nhttp://:").next().unwrap_or(&text);
+        assert!(site.contains("reverse_proxy \"http://127.0.0.1:22123\""), "{site}");
+        assert!(!site.contains("php_fastcgi"), "{site}");
+        // A dev server that didn't start answers with a page, not a bare 502.
+        assert!(site.contains("handle_errors 502 {"), "{site}");
+        assert!(site.contains("rewrite * /upstream-down.html"), "{site}");
+    }
+
+    #[test]
+    fn caddyfile_serves_a_page_when_a_site_cannot_be_served() {
+        let ports = Ports {
+            http: 80,
+            https: 443,
+        };
+
+        let mut waiting = route("acme.test");
+        waiting.problem = Some(Problem::MissingPhp);
+        let text = caddyfile(Path::new("/data"), &[waiting], ports, Modules::default());
+        assert!(text.contains("rewrite * /php-missing.html"), "{text}");
+        assert!(text.contains("status 503"), "{text}");
         assert!(!text.contains("php_fastcgi"), "{text}");
-        assert!(!text.contains("file_server"), "{text}");
+
+        let mut rootless = route("acme.test");
+        rootless.problem = Some(Problem::MissingRoot);
+        let text = caddyfile(Path::new("/data"), &[rootless], ports, Modules::default());
+        assert!(text.contains("rewrite * /root-missing.html"), "{text}");
     }
 
     #[test]
@@ -1135,6 +1757,116 @@ mod tests {
             !text.contains("tls \"/data/certs"),
             "no static certificate with the module: {text}"
         );
+    }
+
+    #[test]
+    fn caddyfile_answers_unknown_names_with_a_page() {
+        let ports = Ports {
+            http: 8080,
+            https: 8443,
+        };
+        let text = caddyfile(
+            Path::new("/data"),
+            &[route("acme.test")],
+            ports,
+            Modules::default(),
+        );
+
+        // HTTP always; HTTPS only when Lair's module can issue a certificate
+        // for an arbitrary name.
+        assert!(text.contains("http://:8080 {"), "{text}");
+        assert!(text.contains("root * \"/data/server/pages\""), "{text}");
+        assert!(text.contains("rewrite * /not-found.html"), "{text}");
+        assert!(!text.contains("https://:8443 {"), "{text}");
+
+        let modules = Modules {
+            certs: true,
+            wake: false,
+        };
+        let text = caddyfile(Path::new("/data"), &[route("acme.test")], ports, modules);
+        assert!(text.contains("https://:8443 {"), "{text}");
+        assert_eq!(
+            text.matches("get_certificate lair").count(),
+            2,
+            "the site and the HTTPS catch-all: {text}"
+        );
+    }
+
+    #[test]
+    fn the_not_found_page_is_written_before_the_server_starts() {
+        let dir = std::env::temp_dir().join("lair-server-pages-test");
+        let _ = fs::remove_dir_all(&dir);
+
+        write_pages(&dir).expect("pages");
+
+        let page = fs::read_to_string(dir.join("pages").join("not-found.html")).expect("page");
+        assert!(page.contains("No site at this address"), "{page}");
+        assert!(page.contains("lang=\"es\""), "{page}");
+
+        for name in [
+            "not-found.html",
+            "php-missing.html",
+            "root-missing.html",
+            "upstream-down.html",
+            "https-off.html",
+        ] {
+            assert!(dir.join("pages").join(name).exists(), "{name} is missing");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caddyfile_keeps_a_sites_handlers_in_a_route() {
+        let ports = Ports {
+            http: 80,
+            https: 443,
+        };
+        let mut with_handlers = route("acme.test");
+        with_handlers.handlers = "header X-Debug on\nrespond \"maintenance\" 503".to_string();
+
+        let text = caddyfile(
+            Path::new("/data"),
+            &[with_handlers],
+            ports,
+            Modules::default(),
+        );
+        let site = text.split("\nhttp://:").next().unwrap_or(&text);
+
+        // The handlers come first, inside the route that keeps the order.
+        assert!(site.contains("\troute {\n"), "{site}");
+        assert!(site.contains("\t\theader X-Debug on\n"), "{site}");
+        assert!(site.contains("\t\trespond \"maintenance\" 503\n"), "{site}");
+        assert!(site.contains("\t\tphp_fastcgi"), "{site}");
+        let handlers = site.find("X-Debug").expect("handlers");
+        let dispatch = site.find("php_fastcgi").expect("dispatch");
+        assert!(handlers < dispatch, "handlers run before the dispatch");
+    }
+
+    #[test]
+    fn caddyfile_proxies_a_sites_reverb_requests() {
+        let ports = Ports {
+            http: 80,
+            https: 443,
+        };
+        let mut with_reverb = route("acme.test");
+        with_reverb.reverb = Some("http://127.0.0.1:23001".to_string());
+
+        let text = caddyfile(
+            Path::new("/data"),
+            &[with_reverb],
+            ports,
+            Modules::default(),
+        );
+        let site = text.split("\nhttp://:").next().unwrap_or(&text);
+
+        assert!(site.contains("@reverb {"), "{site}");
+        assert!(site.contains("path /app/* /apps/*"), "{site}");
+        assert!(site.contains("reverse_proxy \"http://127.0.0.1:23001\""), "{site}");
+        // Reverb's handle comes before the site's PHP dispatch.
+        let reverb = site.find("@reverb").expect("reverb");
+        let php = site.find("php_fastcgi").expect("php");
+        assert!(reverb < php, "reverb runs first");
     }
 
     #[test]
@@ -1176,20 +1908,22 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("php_fastcgi unix//data/run/fpm-8.5.13.sock"));
-        assert_eq!(text.matches("file_server").count(), 1);
+        // Only the site's own file server, not the catch-all's.
+        let site = text.split("\nhttp://:").next().unwrap_or(&text);
+        assert_eq!(site.matches("file_server").count(), 1, "{site}");
     }
 
     #[test]
     fn the_privileged_step_labels_the_dns_port_only_under_selinux() {
         let plain = privileged_script(false);
-        assert!(plain.contains("setcap cap_net_bind_service"));
+        assert!(!plain.contains("setcap"), "no capability is needed: {plain}");
         assert!(plain.contains("resolved.conf.d/lair.conf"));
         assert!(!plain.contains("semanage"), "{plain}");
 
         let labeled = privileged_script(true);
-        assert!(labeled.contains("semanage port -a -t dns_port_t -p tcp \"$3\""));
-        assert!(labeled.contains("semanage port -a -t dns_port_t -p udp \"$3\""));
-        assert!(labeled.contains("semanage port -m -t dns_port_t -p tcp \"$3\""));
+        assert!(labeled.contains("semanage port -a -t dns_port_t -p tcp \"$2\""));
+        assert!(labeled.contains("semanage port -a -t dns_port_t -p udp \"$2\""));
+        assert!(labeled.contains("semanage port -m -t dns_port_t -p tcp \"$2\""));
     }
 
     #[test]

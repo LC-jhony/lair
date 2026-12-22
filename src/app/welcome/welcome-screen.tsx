@@ -32,7 +32,6 @@ const STEP_IDS = [
   "laravel",
   "shims",
   "certificates",
-  "server",
 ] as const
 
 const STEP_LABELS: Record<(typeof STEP_IDS)[number], TranslationKey> = {
@@ -42,7 +41,6 @@ const STEP_LABELS: Record<(typeof STEP_IDS)[number], TranslationKey> = {
   laravel: "setup.step.laravel",
   shims: "setup.step.shims",
   certificates: "setup.step.certificates",
-  server: "setup.step.server",
 }
 
 type Phase = "idle" | "running" | "review" | "failed"

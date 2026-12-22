@@ -30,6 +30,8 @@ export function useSettings() {
         const next: LairConfig = {
           ...initial.current,
           domain: live.domain,
+          httpPort: live.httpPort,
+          httpsPort: live.httpsPort,
           openAtLogin: live.openAtLogin,
           language: live.language,
           updateChannel: live.updateChannel as LairConfig["updateChannel"],
@@ -60,6 +62,8 @@ export function useSettings() {
       try {
         await saveSettings({
           domain: next.domain,
+          httpPort: next.httpPort,
+          httpsPort: next.httpsPort,
           openAtLogin: next.openAtLogin,
           language: next.language,
           updateChannel: next.updateChannel,

@@ -22,6 +22,8 @@ const LairContext = createContext<LairContextValue | null>(null)
  */
 const DEFAULT_CONFIG: LairConfig = {
   domain: ".test",
+  httpPort: 8080,
+  httpsPort: 8443,
   dataDir: "~/.local/share/lair",
   openAtLogin: true,
   language: "en",

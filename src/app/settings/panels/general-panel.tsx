@@ -35,6 +35,8 @@ export function GeneralPanel() {
   const versions = useAppVersions()
   const { theme, setTheme } = useTheme()
   const [domain, setDomain] = useState(config.domain)
+  const [httpPort, setHttpPort] = useState(String(config.httpPort))
+  const [httpsPort, setHttpsPort] = useState(String(config.httpsPort))
 
   const themeOptions = [
     { value: "system", label: t("general.theme.system") },
@@ -51,6 +53,29 @@ export function GeneralPanel() {
   useEffect(() => {
     setDomain(config.domain)
   }, [config.domain])
+
+  useEffect(() => {
+    setHttpPort(String(config.httpPort))
+  }, [config.httpPort])
+
+  useEffect(() => {
+    setHttpsPort(String(config.httpsPort))
+  }, [config.httpsPort])
+
+  function savePort(which: "httpPort" | "httpsPort", raw: string) {
+    const port = Number.parseInt(raw, 10)
+
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      toast.error(t("general.invalid_port"))
+      setHttpPort(String(config.httpPort))
+      setHttpsPort(String(config.httpsPort))
+      return
+    }
+
+    if (port !== config[which]) {
+      void save(which === "httpPort" ? { httpPort: port } : { httpsPort: port })
+    }
+  }
 
   async function revealDataDir() {
     try {
@@ -135,6 +160,48 @@ export function GeneralPanel() {
             <span className="font-mono text-xs text-muted-foreground">
               acme{config.domain}
             </span>
+          </FieldRow>
+          <FieldRow
+            label={t("general.http_port")}
+            description={t("general.http_port_desc")}
+            htmlFor="lair-http-port"
+          >
+            <Input
+              id="lair-http-port"
+              type="number"
+              min={1}
+              max={65535}
+              value={httpPort}
+              onChange={(event) => setHttpPort(event.target.value)}
+              onBlur={() => savePort("httpPort", httpPort)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.currentTarget.blur()
+                }
+              }}
+              className="w-24 text-center font-mono"
+            />
+          </FieldRow>
+          <FieldRow
+            label={t("general.https_port")}
+            description={t("general.https_port_desc")}
+            htmlFor="lair-https-port"
+          >
+            <Input
+              id="lair-https-port"
+              type="number"
+              min={1}
+              max={65535}
+              value={httpsPort}
+              onChange={(event) => setHttpsPort(event.target.value)}
+              onBlur={() => savePort("httpsPort", httpsPort)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.currentTarget.blur()
+                }
+              }}
+              className="w-24 text-center font-mono"
+            />
           </FieldRow>
           <FieldRow
             label={t("general.data_folder")}

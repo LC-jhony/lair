@@ -58,6 +58,11 @@ impl Supervisor {
             .map(|spec| spec.port)
     }
 
+    /// The dev servers it was planned for, for comparing with a new plan.
+    pub fn specs(&self) -> &[Spec] {
+        &self.specs
+    }
+
     /// The sites whose dev server runs (or starts).
     pub fn running_sites(&self) -> Vec<String> {
         let mut sites: Vec<String> = self.children.lock().unwrap().keys().cloned().collect();

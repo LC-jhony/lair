@@ -2,9 +2,18 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use serde::Serialize;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::{Mutex, Notify},
+};
 
 use crate::services;
 
@@ -37,6 +46,20 @@ pub struct QueryResult {
     pub rows: Vec<Vec<String>>,
     /// Output of statements that return no rows (CREATE, INSERT...).
     pub message: String,
+    /// The result was cut at the row or size limit: there was more.
+    pub truncated: bool,
+}
+
+impl QueryResult {
+    /// A result with no table: a message for the panel.
+    fn message(message: impl Into<String>) -> Self {
+        Self {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            message: message.into(),
+            truncated: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -118,27 +141,195 @@ fn install_dir(
         .ok_or_else(|| format!("invalid version {version:?}"))
 }
 
+/// A database name Lair will quote into SQL and pass to a client: letters
+/// (any language), digits, `_`, `-`, `.` and spaces. Quotes, semicolons and
+/// control characters are out: they would break the identifier or the command.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 63
+        && name.trim() == name
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+}
+
+/// The queries in flight, so the panel can cancel them.
+static RUNNING: Mutex<Vec<(u64, Arc<Notify>)>> = Mutex::const_new(Vec::new());
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// No query runs forever: the panel can cancel it sooner, and one that hangs
+/// (a lock, a huge table) stops after this.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// What one result keeps: rows are sent to the webview as JSON, so a
+/// `SELECT *` on a huge table would freeze it or run the machine out of memory.
+const MAX_ROWS: usize = 10_000;
+const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+
+/// What a client left when it finished.
+struct Collected {
+    stdout: String,
+    stderr: String,
+    ok: bool,
+    /// The output was cut at the limit (the client was stopped).
+    truncated: bool,
+}
+
+enum Outcome {
+    Exited(std::process::ExitStatus),
+    Cancelled,
+    TimedOut,
+}
+
+/// Asks every query in flight to stop (the panel's Cancel button).
+pub async fn cancel() {
+    let running: Vec<Arc<Notify>> = RUNNING
+        .lock()
+        .await
+        .iter()
+        .map(|(_, notify)| notify.clone())
+        .collect();
+
+    for notify in running {
+        notify.notify_one();
+    }
+}
+
+/// Reads a pipe to its end, keeping at most `limit` bytes: past it the pipe
+/// is dropped (the client's next write fails and it stops) and the rest is
+/// discarded. Returns the kept text and whether it was cut.
+async fn read_capped(
+    mut stream: impl AsyncRead + Unpin,
+    limit: Option<usize>,
+) -> std::io::Result<(String, bool)> {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 64 * 1024];
+
+    loop {
+        let read = stream.read(&mut buffer).await?;
+
+        if read == 0 {
+            break;
+        }
+
+        match limit {
+            Some(limit) if kept.len() + read > limit => {
+                let room = limit.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..room]);
+                return Ok((String::from_utf8_lossy(&kept).to_string(), true));
+            }
+            _ => kept.extend_from_slice(&buffer[..read]),
+        }
+    }
+
+    Ok((String::from_utf8_lossy(&kept).to_string(), false))
+}
+
+/// Runs a client with a timeout, a cancellable handle and an optional cap on
+/// the output it keeps.
+async fn run_collecting(
+    program: &Path,
+    args: &[String],
+    limit: Option<usize>,
+) -> Result<Collected, String> {
+    let mut child = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("{}: {error}", program.display()))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "the client has no stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "the client has no stderr".to_string())?;
+    let out = tokio::spawn(read_capped(stdout, limit));
+    let err = tokio::spawn(read_capped(stderr, None));
+
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let notify = Arc::new(Notify::new());
+    RUNNING.lock().await.push((id, notify.clone()));
+
+    let outcome = tokio::select! {
+        waited = child.wait() => waited
+            .map(Outcome::Exited)
+            .map_err(|error| error.to_string()),
+        _ = notify.notified() => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Ok(Outcome::Cancelled)
+        }
+        _ = tokio::time::sleep(QUERY_TIMEOUT) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Ok(Outcome::TimedOut)
+        }
+    };
+
+    RUNNING
+        .lock()
+        .await
+        .retain(|(running, _)| *running != id);
+
+    let (stdout, truncated) = out
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let (stderr, _) = err
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+
+    match outcome? {
+        Outcome::Exited(status) => Ok(Collected {
+            stdout,
+            stderr,
+            ok: status.success(),
+            truncated,
+        }),
+        Outcome::Cancelled => Err("the query was cancelled".to_string()),
+        Outcome::TimedOut => Err(format!(
+            "the query ran for more than {} seconds",
+            QUERY_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// Serializes the clients of one connection: a query and a tables refresh (or
+/// two windows) would otherwise interleave on the same server.
+async fn connection(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: Mutex<Vec<(String, Arc<tokio::sync::Mutex<()>>)>> = Mutex::const_new(Vec::new());
+
+    let mutex = {
+        let mut locks = LOCKS.lock().await;
+
+        match locks.iter().find(|(name, _)| name == id) {
+            Some((_, mutex)) => mutex.clone(),
+            None => {
+                let mutex = Arc::new(tokio::sync::Mutex::new(()));
+                locks.push((id.to_string(), mutex.clone()));
+                mutex
+            }
+        }
+    };
+
+    mutex.lock_owned().await
 }
 
 async fn run(program: &Path, args: &[String]) -> Result<String, String> {
-    let output = tokio::process::Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|error| format!("{}: {error}", program.display()))?;
+    let collected = run_collecting(program, args, None).await?;
 
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    if !collected.ok {
+        return Err(collected.stderr.trim().to_string());
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(collected.stdout)
 }
 
 fn client(dir: &Path, data_dir: &Path, names: &[&str]) -> Result<PathBuf, String> {
@@ -213,11 +404,7 @@ fn mongo_result(text: &str) -> QueryResult {
     let trimmed = text.trim();
 
     let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-        return QueryResult {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            message: trimmed.to_string(),
-        };
+        return QueryResult::message(trimmed.to_string());
     };
 
     match value {
@@ -247,12 +434,14 @@ fn mongo_result(text: &str) -> QueryResult {
                     columns,
                     rows,
                     message: String::new(),
+                    truncated: false,
                 }
             } else {
                 QueryResult {
                     columns: vec!["value".to_string()],
                     rows: items.iter().map(|item| vec![mongo_cell(item)]).collect(),
                     message: String::new(),
+                    truncated: false,
                 }
             }
         }
@@ -260,12 +449,9 @@ fn mongo_result(text: &str) -> QueryResult {
             columns: object.keys().cloned().collect(),
             rows: vec![object.values().map(mongo_cell).collect()],
             message: String::new(),
+            truncated: false,
         },
-        other => QueryResult {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            message: mongo_cell(&other),
-        },
+        other => QueryResult::message(mongo_cell(&other)),
     }
 }
 
@@ -289,6 +475,7 @@ pub async fn list(
     id: &str,
 ) -> Result<Vec<DatabaseInfo>, String> {
     let dir = install_dir(registry, data_dir, id)?;
+    let _connection = connection(id).await;
     let port = port_of(registry, services::kind(id).unwrap()).to_string();
 
     let text = match id {
@@ -372,6 +559,7 @@ pub async fn create(
     }
 
     let dir = install_dir(registry, data_dir, id)?;
+    let _connection = connection(id).await;
     let port = port_of(registry, services::kind(id).unwrap()).to_string();
 
     match id {
@@ -434,6 +622,7 @@ pub async fn drop(
     }
 
     let dir = install_dir(registry, data_dir, id)?;
+    let _connection = connection(id).await;
     let port = port_of(registry, services::kind(id).unwrap()).to_string();
 
     match id {
@@ -484,12 +673,14 @@ pub async fn drop(
     Ok(())
 }
 
-/// Splits one CSV line (PostgreSQL `--csv` output).
-fn csv_line(line: &str) -> Vec<String> {
-    let mut cells = Vec::new();
+/// Splits PostgreSQL's `--csv` output into records: a quoted field may hold
+/// commas and newlines, so this parses the whole text, not one line at a time.
+fn csv_records(text: &str) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
     let mut cell = String::new();
     let mut quoted = false;
-    let mut chars = line.chars().peekable();
+    let mut chars = text.chars().peekable();
 
     while let Some(c) = chars.next() {
         match c {
@@ -498,13 +689,42 @@ fn csv_line(line: &str) -> Vec<String> {
                 chars.next();
             }
             '"' => quoted = !quoted,
-            ',' if !quoted => cells.push(std::mem::take(&mut cell)),
+            ',' if !quoted => record.push(std::mem::take(&mut cell)),
+            '\n' if !quoted => {
+                record.push(std::mem::take(&mut cell));
+                records.push(std::mem::take(&mut record));
+            }
+            '\r' if !quoted && chars.peek() == Some(&'\n') => {}
             other => cell.push(other),
         }
     }
 
-    cells.push(cell);
-    cells
+    if !cell.is_empty() || !record.is_empty() {
+        record.push(cell);
+        records.push(record);
+    }
+
+    records
+}
+
+/// Whether a lone PostgreSQL output line is a command tag ("CREATE TABLE",
+/// "INSERT 0 1") rather than a column header: all-uppercase words.
+fn command_tag(line: &str) -> bool {
+    !line.is_empty()
+        && line
+            .split_whitespace()
+            .all(|word| {
+                word.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            })
+        && line.chars().any(|c| c.is_ascii_uppercase())
+}
+
+/// Keeps at most MAX_ROWS rows, saying whether there were more.
+fn cap_rows(mut rows: Vec<Vec<String>>, already_truncated: bool) -> (Vec<Vec<String>>, bool) {
+    let truncated = already_truncated || rows.len() > MAX_ROWS;
+    rows.truncate(MAX_ROWS);
+    (rows, truncated)
 }
 
 pub async fn query(
@@ -523,12 +743,13 @@ pub async fn query(
     }
 
     let dir = install_dir(registry, data_dir, id)?;
+    let _connection = connection(id).await;
     let port = port_of(registry, services::kind(id).unwrap()).to_string();
 
     match id {
         "postgres" => {
             let psql = client(&dir, data_dir, &["psql"])?;
-            let text = run(
+            let collected = run_collecting(
                 &psql,
                 &[
                     "-h".into(),
@@ -548,25 +769,37 @@ pub async fn query(
                     "-c".into(),
                     sql.to_string(),
                 ],
+                Some(MAX_OUTPUT),
             )
             .await?;
-            let mut lines = text.lines();
-            let columns = lines.next().map(csv_line).unwrap_or_default();
-            let rows = lines.map(csv_line).collect();
 
-            if columns.is_empty() {
-                Ok(QueryResult {
-                    columns,
-                    rows,
-                    message: text.trim().to_string(),
-                })
-            } else {
-                Ok(QueryResult {
-                    columns,
-                    rows,
-                    message: String::new(),
-                })
+            // A cut result is not an error: the rows kept are served below.
+            if !collected.ok && !collected.truncated {
+                return Err(collected.stderr.trim().to_string());
             }
+
+            let mut records = csv_records(&collected.stdout).into_iter();
+            let columns = records.next().unwrap_or_default();
+            let rows: Vec<Vec<String>> = records.collect();
+
+            // A statement without rows answers with its command tag.
+            if rows.is_empty() && columns.len() == 1 && command_tag(&columns[0]) {
+                return Ok(QueryResult {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                    message: columns[0].clone(),
+                    truncated: false,
+                });
+            }
+
+            let (rows, truncated) = cap_rows(rows, collected.truncated);
+
+            Ok(QueryResult {
+                columns,
+                rows,
+                message: String::new(),
+                truncated,
+            })
         }
         "mysql" | "mariadb" => {
             let mysql = client(&dir, data_dir, &["mysql"])?;
@@ -586,19 +819,33 @@ pub async fn query(
                 args.insert(6, database.to_string());
                 args.insert(6, "-D".into());
             }
-            let text = run(&mysql, &args).await?;
-            let mut lines = text.lines();
+            let collected = run_collecting(&mysql, &args, Some(MAX_OUTPUT)).await?;
+
+            if !collected.ok && !collected.truncated {
+                return Err(collected.stderr.trim().to_string());
+            }
+
+            let mut lines = collected.stdout.lines();
             let columns: Vec<String> = lines
                 .next()
                 .map(|line| line.split('\t').map(str::to_string).collect())
                 .unwrap_or_default();
-            let rows = lines
+            let rows: Vec<Vec<String>> = lines
                 .map(|line| line.split('\t').map(str::to_string).collect())
                 .collect();
+            let (rows, truncated) = cap_rows(rows, collected.truncated);
+            // Statements without a result set print nothing at all.
+            let message = if rows.is_empty() && columns.is_empty() {
+                "OK".to_string()
+            } else {
+                String::new()
+            };
+
             Ok(QueryResult {
                 columns,
                 rows,
-                message: String::new(),
+                message,
+                truncated,
             })
         }
         "mongodb" => {
@@ -629,6 +876,7 @@ pub async fn tables(
     }
 
     let dir = install_dir(registry, data_dir, id)?;
+    let _connection = connection(id).await;
     let port = port_of(registry, services::kind(id).unwrap()).to_string();
 
     let (columns_text, keys_text, refs_text) = match id {
@@ -788,10 +1036,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_csv_lines() {
-        assert_eq!(csv_line("id,name"), vec!["id", "name"]);
-        assert_eq!(csv_line("1,\"a,b\""), vec!["1", "a,b"]);
-        assert_eq!(csv_line("2,\"say \"\"hi\"\"\""), vec!["2", "say \"hi\""]);
+    fn parses_csv_records() {
+        assert_eq!(
+            csv_records("id,name\n1,\"a,b\"\n2,\"say \"\"hi\"\"\"\n"),
+            vec![
+                vec!["id", "name"],
+                vec!["1", "a,b"],
+                vec!["2", "say \"hi\""],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_quoted_newline_stays_in_its_cell() {
+        assert_eq!(
+            csv_records("id,note\n1,\"line one\nline two\"\n"),
+            vec![vec!["id", "note"], vec!["1", "line one\nline two"]]
+        );
+    }
+
+    #[test]
+    fn command_tags_are_messages_not_columns() {
+        assert!(command_tag("CREATE TABLE"));
+        assert!(command_tag("INSERT 0 1"));
+        assert!(!command_tag("id"));
+        assert!(!command_tag(""));
+    }
+
+    #[tokio::test]
+    async fn cuts_the_output_at_the_limit() {
+        let data = b"0123456789abcdef".to_vec();
+
+        let (kept, truncated) = read_capped(&data[..], Some(10)).await.expect("read");
+        assert_eq!(kept, "0123456789");
+        assert!(truncated, "the rest is discarded, not kept");
+
+        let (kept, truncated) = read_capped(&data[..], Some(100)).await.expect("read");
+        assert_eq!(kept, "0123456789abcdef");
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn caps_the_rows() {
+        let rows = vec![vec!["x".to_string()]; MAX_ROWS + 5];
+        let (rows, truncated) = cap_rows(rows, false);
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert!(truncated);
+
+        let (rows, truncated) = cap_rows(vec![vec!["x".to_string()]], false);
+        assert_eq!(rows.len(), 1);
+        assert!(!truncated);
+
+        let (_, truncated) = cap_rows(Vec::new(), true);
+        assert!(truncated, "a cut output stays truncated");
     }
 
     #[test]
@@ -822,10 +1119,14 @@ mod tests {
     fn validates_names() {
         assert!(valid_name("acme"));
         assert!(valid_name("my_db-2"));
+        assert!(valid_name("mi.app"));
+        assert!(valid_name("datos ñandú"));
         assert!(!valid_name(""));
-        assert!(!valid_name("a b"));
-        assert!(!valid_name("a;drop"));
-        assert!(!valid_name("`x`"));
+        assert!(!valid_name(" a"));
+        assert!(!valid_name("a b;drop"));
+        assert!(!valid_name("a`b"));
+        assert!(!valid_name("a\"b"));
+        assert!(!valid_name("a\nb"));
     }
 
     #[test]

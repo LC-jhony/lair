@@ -16,10 +16,13 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { useRuntimeManager } from "@/hooks/use-runtime-manager"
 import { useDaemon, useServer } from "@/hooks/use-server"
+import { useSettings } from "@/hooks/use-settings"
 import { useSites } from "@/hooks/use-sites"
 import { openExternal } from "@/lib/lair/api"
+import { siteUrl } from "@/lib/lair/site-url"
 import { useT } from "@/lib/i18n"
 import type { Site } from "@/lib/lair/types"
 
@@ -66,6 +69,7 @@ export function SitesPanel() {
   const { daemonRunning, setDaemonRunning } = useDaemon()
   const manager = useSites()
   const server = useServer()
+  const { config } = useSettings()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const selected =
     manager.sites.find((site) => site.id === selectedId) ?? manager.sites[0]
@@ -76,7 +80,7 @@ export function SitesPanel() {
       return
     }
 
-    void openExternal(`https://${address}`)
+    void openExternal(siteUrl(address, config))
   }
 
   if (!daemonRunning) {
@@ -227,6 +231,43 @@ function TextField({
           }
         }}
         className={cn("w-full sm:w-64", mono ? "font-mono text-xs" : undefined)}
+      />
+    </div>
+  )
+}
+
+function HandlersField({
+  value,
+  onCommit,
+}: {
+  value: string
+  onCommit: (value: string) => void
+}) {
+  const t = useT()
+  const [draft, setDraft] = useState(value)
+
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+
+  return (
+    <div className="py-3">
+      <p className="text-sm font-medium">{t("sites.handlers")}</p>
+      <p className="mb-2 text-xs text-muted-foreground">
+        {t("sites.handlers_desc")}
+      </p>
+      <Textarea
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => {
+          if (draft !== value) {
+            onCommit(draft)
+          }
+        }}
+        rows={4}
+        spellCheck={false}
+        placeholder={'header X-Robots-Tag noindex\nrespond "maintenance" 503'}
+        className="min-h-20 font-mono text-xs"
       />
     </div>
   )
@@ -509,7 +550,19 @@ function SiteDetail({
             />
           </FieldRow>
 
-          <FieldRow label="Reverb" description={t("sites.reverb_desc")}>
+          <HandlersField
+            value={site.handlers ?? ""}
+            onCommit={(handlers) => patch({ handlers })}
+          />
+
+          <FieldRow
+            label="Reverb"
+            description={
+              site.reverb && site.reverbPort
+                ? `${t("sites.reverb_desc")} :${site.reverbPort}`
+                : t("sites.reverb_desc")
+            }
+          >
             <Switch
               checked={site.reverb}
               onCheckedChange={(checked) => patch({ reverb: checked })}

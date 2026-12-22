@@ -41,6 +41,8 @@ pub enum Error {
     MissingChecksum(String),
     #[error("checksum mismatch for {0}")]
     Checksum(String),
+    #[error("the download of {0} stopped at {1} of {2} bytes")]
+    Incomplete(String, u64, u64),
     #[error("the package has no installable build: {0}")]
     Yanked(String),
     #[error("the downloaded file is not a Composer phar: {0}")]
@@ -51,4 +53,16 @@ pub enum Error {
     Zip(#[from] zip::result::ZipError),
     #[error("background task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
+}
+
+/// The HTTP client for Lair's downloads: its user agent, the overall
+/// deadline, and short connect/read timeouts so a dropped connection fails
+/// (and the download resumes on retry) instead of hanging until the deadline.
+pub fn download_client(timeout: std::time::Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
+        .build()
 }

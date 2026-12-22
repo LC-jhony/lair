@@ -17,6 +17,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   ServerIcon,
+  SquareIcon,
   Table2Icon,
   Trash2Icon,
   type LucideIcon,
@@ -30,6 +31,14 @@ import { SchemaDesigner } from "@/components/database/schema-designer"
 import { SqlEditor, type EditorApi } from "@/components/database/sql-editor"
 import { Button } from "@/components/ui/button"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -37,6 +46,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
+  cancelDatabaseQuery,
   createDatabase,
   databaseTables,
   dropDatabase,
@@ -84,6 +94,27 @@ function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
+/**
+ * Whether the SQL drops data (DROP, TRUNCATE, or DELETE/UPDATE without a
+ * WHERE): those statements ask before running.
+ */
+function isDestructive(statement: string): boolean {
+  const cleaned = statement
+    .replace(/--.*$/gm, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .toUpperCase()
+
+  return cleaned
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .some(
+      (part) =>
+        /^(DROP|TRUNCATE)\b/.test(part) ||
+        (/^(DELETE|UPDATE)\b/.test(part) && !/\bWHERE\b/.test(part))
+    )
+}
+
 type Mode = "editor" | "erd" | "schema"
 
 export function DatabasePanel() {
@@ -102,6 +133,10 @@ export function DatabasePanel() {
   const [history, setHistory] = useState<string[]>(loadHistory)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // The database the confirmation dialog is about to drop.
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  // The statement the confirmation dialog is about to run.
+  const [pending, setPending] = useState<string | null>(null)
   const editor = useRef<EditorApi | null>(null)
 
   const connection =
@@ -233,6 +268,20 @@ export function DatabasePanel() {
     const statement = (editor.current?.selection() ?? "").trim() || sql
 
     if (!statement.trim()) {
+      return
+    }
+
+    // A statement that drops data asks first.
+    if (isDestructive(statement)) {
+      setPending(statement)
+      return
+    }
+
+    await execute(statement)
+  }
+
+  async function execute(statement: string) {
+    if (!connection) {
       return
     }
 
@@ -440,7 +489,7 @@ export function DatabasePanel() {
                   className="opacity-0 group-hover:opacity-100"
                   aria-label={t("database.drop", { name: entry.name })}
                   disabled={busy}
-                  onClick={() => void remove(entry.name)}
+                  onClick={() => setDropTarget(entry.name)}
                 >
                   <Trash2Icon />
                 </Button>
@@ -555,6 +604,16 @@ export function DatabasePanel() {
                     <PlayIcon />
                     {t("database.run")}
                   </Button>
+                  {busy ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void cancelDatabaseQuery()}
+                    >
+                      <SquareIcon />
+                      {t("database.cancel_query")}
+                    </Button>
+                  ) : null}
                 </>
               ) : null}
             </div>
@@ -598,6 +657,11 @@ export function DatabasePanel() {
                   {connection ? `${connection.host}:${connection.port}` : "–"}
                 </span>
                 <span className="text-foreground/70">{database || "–"}</span>
+                {result?.truncated ? (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-600 dark:text-amber-400">
+                    {t("database.truncated")}
+                  </span>
+                ) : null}
                 {result ? (
                   <span className="ml-auto tabular-nums">
                     {t("database.rows", { count: result.rows.length })}
@@ -628,6 +692,81 @@ export function DatabasePanel() {
           )}
         </SettingsSection>
       </div>
+
+      {/* Dropping a database deletes every table in it: never on one click. */}
+      <Dialog
+        open={dropTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDropTarget(null)
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {t("database.drop_title", { name: dropTarget ?? "" })}
+            </DialogTitle>
+            <DialogDescription>{t("database.drop_desc")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDropTarget(null)}>
+              {t("database.cancel_action")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (dropTarget) {
+                  void remove(dropTarget)
+                }
+                setDropTarget(null)
+              }}
+            >
+              <Trash2Icon />
+              {t("database.drop_confirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* A statement that drops data asks first. */}
+      <Dialog
+        open={pending !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPending(null)
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("database.destructive_title")}</DialogTitle>
+            <DialogDescription>
+              {t("database.destructive_desc")}
+            </DialogDescription>
+          </DialogHeader>
+          <pre className="max-h-40 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap">
+            {pending}
+          </pre>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPending(null)}>
+              {t("database.cancel_action")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const statement = pending
+                setPending(null)
+                if (statement) {
+                  void execute(statement)
+                }
+              }}
+            >
+              <PlayIcon />
+              {t("database.run_anyway")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

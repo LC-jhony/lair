@@ -46,6 +46,9 @@ pub struct Site {
     pub kind: String,
     #[serde(default)]
     pub reverb: bool,
+    /// The loopback port of the site's Reverb server, kept while it is off.
+    #[serde(default)]
+    pub reverb_port: u16,
     #[serde(default)]
     pub share: bool,
     #[serde(default)]
@@ -56,6 +59,10 @@ pub struct Site {
     pub worktrees: Vec<Worktree>,
     #[serde(default)]
     pub proxies: Vec<Proxy>,
+    /// Caddy directives included in the site's route, before Lair's own
+    /// dispatch (checked with `caddy adapt` before they are saved).
+    #[serde(default)]
+    pub handlers: String,
     /// Whether the server answers over HTTPS and HTTP for this site.
     #[serde(default = "yes")]
     pub https: bool,
@@ -68,10 +75,24 @@ fn yes() -> bool {
 }
 
 impl Site {
+    /// Whether the project runs Laravel Reverb: the artisan command and the
+    /// package that boots it.
+    pub fn has_reverb(&self) -> bool {
+        let path = Path::new(&self.path);
+
+        path.join("artisan").exists()
+            && path
+                .join("vendor")
+                .join("laravel")
+                .join("reverb")
+                .join("composer.json")
+                .exists()
+    }
+
     /// Whether replacing this configuration with `next` changes what the web
-    /// server must serve. Metadata such as Reverb, sharing or Laravel Boost
-    /// does not, so it must not restart the server (and ask for the
-    /// administrator password).
+    /// server must serve. Metadata such as sharing or Laravel Boost does not,
+    /// so it must not restart the server (and ask for the administrator
+    /// password).
     pub fn needs_server_reload(&self, next: &Self) -> bool {
         self.address != next.address
             || self.path != next.path
@@ -79,6 +100,9 @@ impl Site {
             || self.php_version != next.php_version
             || self.https != next.https
             || self.http != next.http
+            || self.handlers != next.handlers
+            || self.reverb != next.reverb
+            || self.reverb_port != next.reverb_port
     }
 }
 
@@ -370,11 +394,13 @@ pub fn sync(
             framework: project.detected.framework,
             kind: project.detected.kind,
             reverb: false,
+            reverb_port: 0,
             share: false,
             share_url: None,
             laravel_boost: false,
             worktrees: Vec::new(),
             proxies: Vec::new(),
+            handlers: String::new(),
             https: true,
             http: true,
         };
@@ -435,11 +461,13 @@ mod tests {
             framework: "Laravel".into(),
             kind: "php".into(),
             reverb: false,
+            reverb_port: 0,
             share: false,
             share_url: None,
             laravel_boost: false,
             worktrees: vec![],
             proxies: vec![],
+            handlers: String::new(),
             https: true,
             http: true,
         }
@@ -641,7 +669,6 @@ mod tests {
         let site = sample_site();
 
         let mut metadata = site.clone();
-        metadata.reverb = true;
         metadata.share = true;
         metadata.share_url = Some("https://acme-lair.trycloudflare.com".into());
         metadata.laravel_boost = true;
@@ -649,6 +676,20 @@ mod tests {
         metadata.node_version = "24.0.0".into();
 
         assert!(!site.needs_server_reload(&metadata));
+    }
+
+    #[test]
+    fn reverb_requires_a_server_reload() {
+        // It runs a process of its own, proxied by the web server.
+        let site = sample_site();
+
+        let mut reverb = site.clone();
+        reverb.reverb = true;
+        assert!(site.needs_server_reload(&reverb));
+
+        let mut port = site.clone();
+        port.reverb_port = 23000;
+        assert!(site.needs_server_reload(&port));
     }
 
     #[test]

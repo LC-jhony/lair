@@ -2,8 +2,9 @@
 //! server without the app's window, and `lair daemon …` manages its systemd
 //! user unit, so sites keep being served with the app closed.
 //!
-//! The unit is a *user* one: the Linux package's `setcap` on FrankenPHP
-//! already lets it bind 80/443, so no system service is needed for that.
+//! The unit is a *user* one: the server listens on the HTTP/HTTPS ports from
+//! the settings (unprivileged ones by default), so no system service is needed
+//! for that.
 
 use std::{
     fs,
@@ -51,7 +52,6 @@ async fn serve_until_stopped() -> Result<(), String> {
     let domain = settings.domain.clone();
     let tld = domain.trim_start_matches('.').to_string();
     let plan = server::plan(&data_dir, &sites, &domain, &debug)?;
-
     let frankenphp = shims::default_version(&data_dir, "frankenphp")
         .and_then(|version| shims::runtime_binary(&data_dir, "frankenphp", &version, "frankenphp"))
         .ok_or_else(|| "FrankenPHP is not installed: open Lair once".to_string())?;
@@ -65,11 +65,12 @@ async fn serve_until_stopped() -> Result<(), String> {
         xdebug_fpm: &plan.xdebug_fpm,
         xdebug_port: plan.xdebug_port,
         dev: &plan.dev,
+        reverb: &plan.reverb,
         modules,
         tld: &tld,
         ports: server::Ports {
-            http: 80,
-            https: 443,
+            http: settings.http_port,
+            https: settings.https_port,
         },
         privileged: true,
     })

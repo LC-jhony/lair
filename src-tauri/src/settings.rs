@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub domain: String,
+    /// The web server's ports. 80/443 need privileges (setcap or root), so
+    /// the defaults are unprivileged ones.
+    pub http_port: u16,
+    pub https_port: u16,
     pub open_at_login: bool,
     pub language: String,
     pub update_channel: String,
@@ -27,6 +31,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             domain: ".test".to_string(),
+            http_port: 8080,
+            https_port: 8443,
             open_at_login: true,
             language: "en".to_string(),
             update_channel: "experimental".to_string(),
@@ -71,6 +77,14 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
         return Err(format!(
             "invalid domain {domain:?}: it must start with a dot, like .test"
         ));
+    }
+
+    if settings.http_port == 0 || settings.https_port == 0 {
+        return Err("invalid port 0".to_string());
+    }
+
+    if settings.http_port == settings.https_port {
+        return Err("HTTP and HTTPS cannot share a port".to_string());
     }
 
     if !["stable", "beta", "experimental"].contains(&settings.update_channel.as_str()) {
@@ -136,6 +150,8 @@ mod tests {
         };
 
         bad(|s| s.domain = "test".into());
+        bad(|s| s.http_port = 0);
+        bad(|s| s.https_port = s.http_port);
         bad(|s| s.update_channel = "nightly".into());
         bad(|s| s.language = "".into());
         bad(|s| s.project_folders = vec![" ".into()]);

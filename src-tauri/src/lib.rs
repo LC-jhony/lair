@@ -184,6 +184,7 @@ pub fn run() {
             commands::database_create,
             commands::database_drop,
             commands::database_query,
+            commands::database_cancel,
             commands::database_tables
         ])
         .setup(|app| {
@@ -191,6 +192,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
 
             let saved_settings = settings::load(&data_dir);
+            let setup_completed = saved_settings.setup_completed;
 
             // An entry pointing at an older build is repointed at this one.
             autostart::refresh();
@@ -264,17 +266,19 @@ pub fn run() {
             });
 
             // The web server is part of the app, not something to switch on:
-            // bring up FPM, Caddy and DNS as soon as Lair starts. Failures
-            // (no sites yet, runtimes missing) are retried whenever the site
-            // list changes.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let state = handle.state::<AppState>();
+            // bring up FPM, Caddy and DNS as soon as Lair starts. On the first
+            // run the welcome setup installs the runtimes and starts it
+            // itself, so they don't race for the same downloads.
+            if setup_completed {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
 
-                if let Err(error) = commands::start_server(&handle, &state).await {
-                    log::info!("server not started: {error}");
-                }
-            });
+                    if let Err(error) = commands::start_server(&handle, &state).await {
+                        log::info!("server not started: {error}");
+                    }
+                });
+            }
 
             // The tray is the background app: without it, closing the window
             // would leave no way back in.
@@ -295,7 +299,25 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
                 log::info!("main webview finished loading");
-                let _ = webview.window().show();
+
+                // The app lives in the tray: the window only comes up on its
+                // own for the first-run setup, or when there is no tray to
+                // reach the app from.
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let setup_completed = {
+                        let state = app.state::<AppState>();
+                        let settings = state.settings.lock().await;
+                        settings.setup_completed
+                    };
+                    let has_tray = app.tray_by_id(tray::ID).is_some();
+
+                    if !setup_completed || !has_tray {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                        }
+                    }
+                });
             }
         })
         .build(tauri::generate_context!())

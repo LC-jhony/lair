@@ -2,19 +2,21 @@
 
 Lair is a local development environment for PHP and Node sites, shipped as a
 desktop app (Tauri 2). It runs your sites in the background at
-`https://<name>.test` with trusted local HTTPS, manages the PHP and Node
+`https://<name>.test` (port 8443 unless changed in General) with trusted local HTTPS, manages the PHP and Node
 runtimes, and bundles the tools a Laravel or WordPress project needs: Composer,
 the Laravel installer, a mail catcher, a dump collector, Xdebug, logs, local
 services and a database browser.
 
-The window is only the control panel: closing it hides Lair to the tray, where
-the server keeps running.
+Lair runs in the background: it starts hidden in the tray, and the window only
+opens when asked for from there (or with a second launch). Closing the window
+hides Lair back to the tray, where the server keeps running.
 
 ## Features
 
 - **Sites** - every project under `~/Lair` is registered as a site with its own
-  `<name>.test` domain, per-site PHP and Node version, and an auto-detected
-  document root (Laravel, WordPress and plain PHP are recognised).
+  `<name>.test` domain, per-site PHP and Node version, an auto-detected
+  document root (Laravel, WordPress and plain PHP are recognised), optional
+  Caddy directives and a Laravel Reverb server for the sites that use it.
 - **Web server** - a Caddy front (from the FrankenPHP package) routes each site
   to its PHP-FPM pool, one master per PHP version, and a tiny DNS server answers
   every `*.test` name. Only this machine's clients are served, every subdomain
@@ -43,9 +45,10 @@ the server keeps running.
 - **Agent tools** - `lair mcp` is an MCP server on stdio: agents list the
   sites, ask the server's state and wake a site's dev server.
 - **Background app** - tray icon with the site list (each one opens in the
-  browser), quick panels, restart and quit; single instance; open at login on
-  Linux. The server also runs without the window: `lair serve` under a systemd
-  user unit (`lair daemon install`), answering at `run/laird.sock`.
+  browser), quick panels, restart and quit; the app starts without a window,
+  single instance, open at login on Linux. The server also runs without the
+  window: `lair serve` under a systemd user unit (`lair daemon install`),
+  answering at `run/laird.sock`.
 - **First run** - a welcome dialog installs the runtimes, Composer, the shims
   and the certificate, registers the sites and starts the server.
 - **English and Spanish** UI.
@@ -81,7 +84,7 @@ the server keeps running.
 
 ```bash
 bun install          # install frontend dependencies
-bun run tauri dev    # start Vite + the Tauri window
+bun run tauri dev    # start Vite + the Tauri app (tray first: open it from there)
 ```
 
 The first launch shows the welcome screen; "Set Up Lair" downloads PHP, Node,
@@ -171,10 +174,12 @@ server.
    systemd-resolved already points at), one PHP-FPM master per PHP version
    (each started with its runtime's `php.ini` and the managed ini layers, plus
    a prepended script that captures `dump()`/`dd()`), the Xdebug pool, the dev
-   servers, and Caddy on ports 80/443. On Linux it first runs the privileged
-   step (`setcap cap_net_bind_service` on the Caddy binary, a systemd-resolved
-   drop-in for the local TLD and, under SELinux, the DNS port label) through
-   polkit.
+   servers, and Caddy on the HTTP and HTTPS ports from the settings (8080 and
+   8443 by default: 80/443 need privileges). On Linux it first runs the
+   privileged step (a systemd-resolved drop-in for the local TLD, an
+   `/etc/hosts` block for the served names - so they still resolve when no
+   network link is up, since systemd-resolved skips DNS then - and, under
+   SELinux, the DNS port label) through polkit.
 
 ### The background daemon
 
@@ -208,7 +213,7 @@ static certificates and eager dev servers when the binary is stock.
 | `~/.local/share/lair/config/<kind>/<version>/conf.d*/` | Managed ini layers: extensions, pcov (CLI), Xdebug (debug pool) |
 | `~/.local/share/lair/cache/binaries/` | Downloaded manifests and archives |
 | `~/.local/share/lair/certs/` | Lair's CA and the per-site certificates |
-| `~/.local/share/lair/server/` | Caddyfile, Caddy storage, logs and dev server logs |
+| `~/.local/share/lair/server/` | Caddyfile, Caddy storage, logs, dev server logs, the resolved drop-in and the `/etc/hosts` block |
 | `~/.local/share/lair/run/` | PHP-FPM sockets and pid files, `wake.sock` and `laird.sock` |
 | `~/.local/share/lair/mail/` | Captured mail |
 | `~/.local/share/lair/dumps/` | Captured `dump()`/`dd()` entries |

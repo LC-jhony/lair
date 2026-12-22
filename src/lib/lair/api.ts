@@ -505,6 +505,8 @@ export function getAppVersions() {
 
 export type LairSettings = {
   domain: string
+  httpPort: number
+  httpsPort: number
   openAtLogin: boolean
   language: string
   updateChannel: string
@@ -547,6 +549,8 @@ export type QueryResult = {
   columns: string[]
   rows: string[][]
   message: string
+  /** The result was cut at the row or size limit: there was more. */
+  truncated: boolean
 }
 
 export function listDatabaseConnections() {
@@ -571,6 +575,11 @@ export function runDatabaseQuery(id: string, database: string, sql: string) {
     database,
     sql,
   })
+}
+
+/** Stops the query in flight (the panel's Cancel button). */
+export function cancelDatabaseQuery() {
+  return invokeDaemon<void>("database_cancel")
 }
 
 export type DatabaseColumn = {

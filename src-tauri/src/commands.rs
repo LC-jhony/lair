@@ -1,4 +1,9 @@
-use std::{fs, process::Stdio, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -6,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::{
     AppState,
     binaries::{
-        Error, composer, config, install, shims,
+        self, Error, composer, config, install, shims,
         manifest::{Channel, compare_versions, platform},
     },
     certs, database, debugger, dumps, logs, mail, server, services, settings, sites, tray,
@@ -117,11 +122,7 @@ pub async fn runtime_install(
     };
 
     let target = state.data_dir.join("runtimes").join(&kind).join(&version);
-    let client = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = binaries::download_client(DOWNLOAD_TIMEOUT).map_err(|error| error.to_string())?;
 
     let event_kind = kind.clone();
     let event_version = version.clone();
@@ -382,11 +383,8 @@ async fn setup_runtime(
     let target = state.data_dir.join("runtimes").join(kind).join(&version);
 
     if !target.exists() {
-        let client = reqwest::Client::builder()
-            .timeout(DOWNLOAD_TIMEOUT)
-            .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| error.to_string())?;
+        let client =
+            binaries::download_client(DOWNLOAD_TIMEOUT).map_err(|error| error.to_string())?;
         let event_kind = kind.to_string();
         let event_version = version.clone();
 
@@ -508,7 +506,7 @@ pub async fn runtime_setup(
         format!("could not create {}: {error}", projects.display())
     })?;
 
-    const TOTAL: u32 = 7;
+    const TOTAL: u32 = 6;
     let mut step = 0;
     let mut steps = Vec::new();
 
@@ -521,11 +519,7 @@ pub async fn runtime_setup(
         steps.push(SetupStep::new(kind, label, true, result));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = binaries::download_client(DOWNLOAD_TIMEOUT).map_err(|error| error.to_string())?;
     emit_setup(&app, step, TOTAL, 0.0);
     let composer_app = app.clone();
     let composer_step = composer::ensure(&client, &state.data_dir, move |downloaded, total| {
@@ -584,33 +578,16 @@ pub async fn runtime_setup(
         certificates,
     ));
 
-    // Register ~/Lair's projects and serve them, so the setup leaves Lair
-    // usable without a second manual start in Sites.
-    emit_setup(&app, step, TOTAL, 0.0);
-    let server_step = async {
-        let root = sites::projects_dir()?;
-        let php = installed_default(&state.data_dir, "php");
-        let node = installed_default(&state.data_dir, "node");
+    // Register ~/Lair's projects: the panel and the web server (which installs
+    // the Caddy front on demand) pick them up from the registry.
+    let root = sites::projects_dir()?;
+    let php = installed_default(&state.data_dir, "php");
+    let node = installed_default(&state.data_dir, "node");
 
-        {
-            let mut list = state.sites.lock().await;
-            sites::sync(&state.data_dir, &mut list, &root, &php, &node);
-        }
-
-        if state.sites.lock().await.is_empty() {
-            return Ok::<String, String>(
-                "no sites yet: the server starts when you add one".to_string(),
-            );
-        }
-
-        let status = start_server(&app, &state).await?;
-        Ok(format!(
-            "serving {} site(s) on ports {} and {}",
-            status.sites, status.http_port, status.https_port
-        ))
+    {
+        let mut list = state.sites.lock().await;
+        sites::sync(&state.data_dir, &mut list, &root, &php, &node);
     }
-    .await;
-    steps.push(SetupStep::new("server", "Web server", true, server_step));
 
     tray::refresh(&app).await;
 
@@ -637,6 +614,67 @@ pub async fn certificate_trust(state: State<'_, AppState>) -> Result<String, Str
     tokio::task::spawn_blocking(move || certs::trust(&data_dir))
         .await
         .map_err(|error| error.to_string())?
+}
+
+/// Checks a site's Caddy directives with the real Caddy before they are
+/// saved: a broken one would keep the whole server from starting (every site,
+/// not just this one).
+async fn validate_handlers(state: &AppState, handlers: &str) -> Result<(), String> {
+    if handlers.trim().is_empty() {
+        return Ok(());
+    }
+
+    let frankenphp = shims::default_version(&state.data_dir, "frankenphp").and_then(|version| {
+        shims::runtime_binary(&state.data_dir, "frankenphp", &version, "frankenphp")
+    });
+
+    let Some(frankenphp) = frankenphp else {
+        // Nothing to check with yet: the server reports it when it starts.
+        return Ok(());
+    };
+
+    // The same shape the server writes: the handlers in a route of a site.
+    let config = format!(
+        "{{\n\thttp_port 80\n\thttps_port 443\n}}\n\nhttp://check.test {{\n\troute {{\n{}\n\t\trespond \"ok\"\n\t}}\n}}\n",
+        handlers
+            .trim()
+            .lines()
+            .map(|line| format!("\t\t{line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write as _;
+
+        let mut child = std::process::Command::new(&frankenphp)
+            .args(["adapt", "--adapter", "caddyfile", "--config", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("caddy adapt: {error}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(config.as_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+
+        if output.status.success() {
+            return Ok(());
+        }
+
+        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        Err(text.trim().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -713,14 +751,18 @@ pub async fn site_add(
         framework: detected.framework,
         kind: detected.kind,
         reverb: false,
+        reverb_port: 0,
         share: false,
         share_url: None,
         laravel_boost: false,
         worktrees: Vec::new(),
         proxies: Vec::new(),
+        handlers: String::new(),
         https: true,
         http: true,
     };
+
+    validate_handlers(&state, &site.handlers).await?;
 
     let mut list = state.sites.lock().await;
 
@@ -743,25 +785,78 @@ pub async fn site_add(
     Ok(site)
 }
 
+/// A free loopback port for a site's Reverb server: one no other site's
+/// Reverb uses and nothing is listening on.
+async fn free_reverb_port(state: &AppState) -> Result<u16, String> {
+    const FIRST: u16 = 23000;
+    const LAST: u16 = 24000;
+
+    let taken: Vec<u16> = {
+        let sites = state.sites.lock().await;
+        sites
+            .iter()
+            .filter(|site| site.reverb_port != 0)
+            .map(|site| site.reverb_port)
+            .collect()
+    };
+
+    for port in FIRST..LAST {
+        if taken.contains(&port) {
+            continue;
+        }
+
+        if tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return Ok(port);
+        }
+    }
+
+    Err("there is no free port for Reverb".to_string())
+}
+
 #[tauri::command]
 pub async fn site_update(
     app: AppHandle,
     state: State<'_, AppState>,
-    site: sites::Site,
+    mut site: sites::Site,
 ) -> Result<sites::Site, String> {
     let previous = {
+        let list = state.sites.lock().await;
+        list.iter()
+            .find(|existing| existing.id == site.id)
+            .cloned()
+            .ok_or_else(|| format!("no site with id {}", site.id))?
+    };
+
+    // Broken directives would keep the whole server from starting.
+    if previous.handlers != site.handlers {
+        validate_handlers(&state, &site.handlers).await?;
+    }
+
+    // Reverb is the project's own WebSocket server: it needs its package and
+    // a loopback port the web server proxies to.
+    if site.reverb {
+        if !site.has_reverb() {
+            return Err("Laravel Reverb is not installed in this project".to_string());
+        }
+
+        if site.reverb_port == 0 {
+            site.reverb_port = free_reverb_port(&state).await?;
+        }
+    }
+
+    {
         let mut list = state.sites.lock().await;
         let slot = list
             .iter_mut()
             .find(|existing| existing.id == site.id)
             .ok_or_else(|| format!("no site with id {}", site.id))?;
-        let previous = slot.clone();
 
         *slot = site.clone();
         sites::save(&state.data_dir, &list)?;
-
-        previous
-    };
+    }
 
     tray::refresh(&app).await;
 
@@ -938,11 +1033,8 @@ pub async fn service_install(
         .ok_or_else(|| format!("invalid version {chosen:?}"))?;
 
     if !target.exists() {
-        let client = reqwest::Client::builder()
-            .timeout(DOWNLOAD_TIMEOUT)
-            .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| error.to_string())?;
+        let client =
+            binaries::download_client(DOWNLOAD_TIMEOUT).map_err(|error| error.to_string())?;
 
         install::install(&client, &entry, &target, |_, _| {})
             .await
@@ -1162,11 +1254,8 @@ pub async fn postgres_extension_install(
         .join(&chosen);
 
     if !dir.exists() {
-        let client = reqwest::Client::builder()
-            .timeout(DOWNLOAD_TIMEOUT)
-            .user_agent(format!("Lair/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| error.to_string())?;
+        let client =
+            binaries::download_client(DOWNLOAD_TIMEOUT).map_err(|error| error.to_string())?;
 
         install::install(&client, &entry, &dir, |_, _| {})
             .await
@@ -1709,9 +1798,11 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<settings::Settin
 
 #[tauri::command]
 pub async fn settings_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     next: settings::Settings,
 ) -> Result<settings::Settings, String> {
+    let setup_was_completed = state.settings.lock().await.setup_completed;
     let mut saved = next;
     saved.data_dir = state.data_dir.display().to_string();
     settings::save(&state.data_dir, &saved)?;
@@ -1720,6 +1811,19 @@ pub async fn settings_save(
     // The login switch is applied, not only stored.
     if let Err(error) = crate::autostart::set(saved.open_at_login) {
         log::warn!("could not change the login item: {error}");
+    }
+
+    // The first-run setup installs the toolchain; the web server (and the
+    // Caddy front it installs on demand) starts once it is done.
+    if saved.setup_completed && !setup_was_completed {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = handle.state::<AppState>();
+
+            if let Err(error) = start_server(&handle, &state).await {
+                log::info!("server not started after the setup: {error}");
+            }
+        });
     }
 
     Ok(saved)
@@ -1765,6 +1869,114 @@ pub(crate) async fn start_server(
     start_server_locked(app, state).await
 }
 
+/// What starting the server needs, built before touching anything: the Caddy
+/// binary, the plan for the sites, the modules it has and the ports. The
+/// in-place reload compares it with the running server.
+struct Prepared {
+    frankenphp: PathBuf,
+    plan: server::Plan,
+    modules: server::Modules,
+    tld: String,
+    ports: server::Ports,
+}
+
+async fn prepare_server(app: &AppHandle, state: &AppState) -> Result<Prepared, String> {
+    // FrankenPHP is the Caddy front: install it on demand.
+    let mut franken = shims::default_version(&state.data_dir, "frankenphp");
+
+    if franken.is_none() {
+        let channel = Channel::parse(&state.settings.lock().await.update_channel)
+            .map_err(|error| error.to_string())?;
+        setup_runtime(app, state, "frankenphp", channel, 0, 1).await?;
+        franken = shims::default_version(&state.data_dir, "frankenphp");
+    }
+
+    let frankenphp = franken
+        .and_then(|version| {
+            shims::runtime_binary(&state.data_dir, "frankenphp", &version, "frankenphp")
+        })
+        .ok_or_else(|| "the FrankenPHP binary was not found".to_string())?;
+    // Lair's own Caddy build adds the on-demand certificate and wake modules.
+    let modules = server::Modules::detect(&frankenphp);
+
+    let (domain, http_port, https_port) = {
+        let settings = state.settings.lock().await;
+        (
+            settings.domain.clone(),
+            settings.http_port,
+            settings.https_port,
+        )
+    };
+    let tld = domain.trim_start_matches('.').to_string();
+    let sites = state.sites.lock().await.clone();
+
+    if sites.is_empty() {
+        return Err("there are no sites to serve yet".to_string());
+    }
+
+    let debug = state.debugger.lock().await.clone();
+    let plan = server::plan(&state.data_dir, &sites, &domain, &debug)?;
+
+    Ok(Prepared {
+        frankenphp,
+        plan,
+        modules,
+        tld,
+        ports: server::Ports {
+            http: http_port,
+            https: https_port,
+        },
+    })
+}
+
+impl Prepared {
+    fn start<'a>(&'a self, data_dir: &'a Path, privileged: bool) -> server::Start<'a> {
+        server::Start {
+            data_dir,
+            routes: &self.plan.routes,
+            frankenphp: &self.frankenphp,
+            fpm: &self.plan.fpm,
+            xdebug_fpm: &self.plan.xdebug_fpm,
+            xdebug_port: self.plan.xdebug_port,
+            dev: &self.plan.dev,
+            reverb: &self.plan.reverb,
+            modules: self.modules,
+            tld: &self.tld,
+            ports: self.ports,
+            privileged,
+        }
+    }
+
+    /// The PHP pools a plan needs, labelled as the server names them.
+    fn pool_labels(&self) -> Vec<String> {
+        let mut pools: Vec<String> = self.plan.fpm.keys().cloned().collect();
+        pools.extend(
+            self.plan
+                .xdebug_fpm
+                .keys()
+                .map(|version| format!("{version} (xdebug)")),
+        );
+        pools
+    }
+
+    /// Whether the running server already has everything a reload cannot
+    /// change (pools, dev servers, ports, TLD): only Caddy's routes differ.
+    fn reloadable(&self, running: &server::Running) -> bool {
+        let mut expected = self.pool_labels();
+        let mut current: Vec<String> = running.pools().into_iter().map(str::to_string).collect();
+        expected.sort();
+        current.sort();
+
+        running.ports.http == self.ports.http
+            && running.ports.https == self.ports.https
+            && running.tld == self.tld
+            && running.xdebug_port == self.plan.xdebug_port
+            && current == expected
+            && running.devs.specs() == self.plan.dev
+            && running.reverbs() == self.plan.reverb.iter().collect::<Vec<_>>()
+    }
+}
+
 async fn start_server_locked(
     app: &AppHandle,
     state: &AppState,
@@ -1796,53 +2008,8 @@ async fn start_server_locked(
         }
     }
 
-    // FrankenPHP is the Caddy front: install it on demand.
-    let mut franken = shims::default_version(&state.data_dir, "frankenphp");
-
-    if franken.is_none() {
-        let channel = Channel::parse(&state.settings.lock().await.update_channel)
-            .map_err(|error| error.to_string())?;
-        setup_runtime(app, state, "frankenphp", channel, 0, 1).await?;
-        franken = shims::default_version(&state.data_dir, "frankenphp");
-    }
-
-    let frankenphp = franken
-        .and_then(|version| {
-            shims::runtime_binary(&state.data_dir, "frankenphp", &version, "frankenphp")
-        })
-        .ok_or_else(|| "the FrankenPHP binary was not found".to_string())?;
-    // Lair's own Caddy build adds the on-demand certificate and wake modules.
-    let modules = server::Modules::detect(&frankenphp);
-
-    let domain = state.settings.lock().await.domain.clone();
-    let tld = domain.trim_start_matches('.').to_string();
-    let sites = state.sites.lock().await.clone();
-
-    if sites.is_empty() {
-        return Err("there are no sites to serve yet".to_string());
-    }
-
-    let debug = state.debugger.lock().await.clone();
-    let plan = server::plan(&state.data_dir, &sites, &domain, &debug)?;
-
-    let ports = server::Ports {
-        http: 80,
-        https: 443,
-    };
-    let running = server::start(server::Start {
-        data_dir: &state.data_dir,
-        routes: &plan.routes,
-        frankenphp: &frankenphp,
-        fpm: &plan.fpm,
-        xdebug_fpm: &plan.xdebug_fpm,
-        xdebug_port: plan.xdebug_port,
-        dev: &plan.dev,
-        modules,
-        tld: &tld,
-        ports,
-        privileged: true,
-    })
-    .await?;
+    let prepared = prepare_server(app, state).await?;
+    let running = server::start(prepared.start(&state.data_dir, true)).await?;
 
     let status = server::ServerStatus {
         running: true,
@@ -1862,24 +2029,68 @@ pub async fn server_start(
     start_server(&app, &state).await
 }
 
-/// Rebuilds the web server after the site list changed: the running Caddy
-/// keeps the routes it started with. Serialized so two changes cannot start
-/// two servers. Returns the start error so callers can undo their change.
+/// Rebuilds the web server after the site list changed. When only the routes
+/// changed, Caddy swaps its configuration through the admin socket and FPM,
+/// DNS and the dev servers keep running; anything a reload cannot change
+/// (pools, dev servers, ports, TLD) falls back to a full restart. Serialized
+/// so two changes cannot start two servers. Returns the start error so
+/// callers can undo their change.
 pub(crate) async fn reload_server(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _guard = state.server_ops.lock().await;
     let running = state.server.lock().await.take();
 
-    if let Some(running) = running {
+    let Some(mut running) = running else {
+        return start_server_locked(app, state).await.map(|_| ());
+    };
+
+    if !running.alive() {
         running.stop().await;
+        return start_server_locked(app, state).await.map(|_| ());
     }
 
-    if let Err(error) = start_server_locked(app, state).await {
-        log::info!("server not started: {error}");
+    let prepared = match prepare_server(app, state).await {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            running.stop().await;
+            return Err(error);
+        }
+    };
 
+    if !prepared.reloadable(&running) {
+        running.stop().await;
+        return start_server_locked(app, state).await.map(|_| ());
+    }
+
+    // The served names may have changed: /etc/hosts follows them (it only
+    // prompts when it is out of date). A cancelled prompt keeps the old
+    // server, still serving the old routes.
+    let hosts = server::hosts_content(&prepared.plan.routes);
+    let data_dir = state.data_dir.clone();
+    let tld = prepared.tld.clone();
+    let dns_port = running.dns_port;
+    let privileged =
+        tokio::task::spawn_blocking(move || server::privileged(&data_dir, &hosts, &tld, dns_port))
+            .await
+            .map_err(|error| error.to_string())?;
+
+    if let Err(error) = privileged {
+        *state.server.lock().await = Some(running);
         return Err(error);
     }
 
-    Ok(())
+    match server::reload(prepared.start(&state.data_dir, true)).await {
+        Ok(()) => {
+            // The same processes, serving the new route list.
+            running.sites = prepared.plan.routes.len();
+            *state.server.lock().await = Some(running);
+            Ok(())
+        }
+        Err(error) => {
+            log::info!("reload failed, restarting the server: {error}");
+            running.stop().await;
+            start_server_locked(app, state).await.map(|_| ())
+        }
+    }
 }
 
 #[tauri::command]
@@ -1952,6 +2163,12 @@ pub async fn database_query(
     database::query(&registry, &state.data_dir, &id, &database, &sql).await
 }
 
+/// Stops the database query in flight (the panel's Cancel button).
+#[tauri::command]
+pub async fn database_cancel() {
+    database::cancel().await;
+}
+
 #[tauri::command]
 pub async fn database_tables(
     state: State<'_, AppState>,
@@ -1960,4 +2177,41 @@ pub async fn database_tables(
 ) -> Result<Vec<database::Table>, String> {
     let registry = state.services.lock().await.clone();
     database::tables(&registry, &state.data_dir, &id, &database).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_labels_name_the_xdebug_pool_too() {
+        let prepared = Prepared {
+            frankenphp: PathBuf::from("/runtimes/frankenphp"),
+            plan: server::Plan {
+                routes: Vec::new(),
+                fpm: std::collections::BTreeMap::from([
+                    ("8.4.28".to_string(), PathBuf::from("fpm")),
+                    ("8.5.13".to_string(), PathBuf::from("fpm")),
+                ]),
+                xdebug_fpm: std::collections::BTreeMap::from([(
+                    "8.5.13".to_string(),
+                    PathBuf::from("fpm"),
+                )]),
+                xdebug_port: 9003,
+                dev: Vec::new(),
+                reverb: Vec::new(),
+            },
+            modules: server::Modules::default(),
+            tld: "test".to_string(),
+            ports: server::Ports {
+                http: 8080,
+                https: 8443,
+            },
+        };
+
+        assert_eq!(
+            prepared.pool_labels(),
+            vec!["8.4.28", "8.5.13", "8.5.13 (xdebug)"]
+        );
+    }
 }

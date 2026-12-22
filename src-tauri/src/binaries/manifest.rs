@@ -163,6 +163,9 @@ impl Source {
         let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::PublicKey)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            // A stalled connection fails instead of hanging the setup.
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(15))
             .user_agent(format!(
                 "Lair/{} ({}; {})",
                 env!("CARGO_PKG_VERSION"),

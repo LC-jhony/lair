@@ -10,10 +10,21 @@ jobs:
   # Everything a release must pass before it is built for any platform.
   quality:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Add swap space
+        # Linking the Tauri test binary with debug info can outgrow the
+        # runner's memory; swap turns a killed job into a slow one.
+        run: |
+          sudo fallocate -l 4G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          sudo swapon --show
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -46,6 +57,12 @@ jobs:
         run: bun run build
 
       - name: Rust tests
+        env:
+          # Keep the test binary small: no debug info, no incremental
+          # artifacts, and fewer rustc processes in parallel.
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+          CARGO_BUILD_JOBS: "2"
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
   publish-tauri:

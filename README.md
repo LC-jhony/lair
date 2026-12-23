@@ -110,16 +110,19 @@ once a site exists.
 ├── index.html                 # Vite entry
 ├── public/                    # Static assets served as-is
 ├── src/                       # React frontend
+│   ├── main.tsx               # React root
 │   ├── App.tsx                # Welcome vs. settings root
 │   ├── app/
-│   │   ├── dashboard/         # Dashboard views
 │   │   ├── settings/          # Settings shell, sidebar, nav and panels
 │   │   └── welcome/           # First-run setup dialog
 │   ├── components/            # App components (database IDE, logo, tray status menu, …) and ui/
 │   ├── hooks/                 # Hooks bridging to Tauri commands
+│   ├── assets/                # Bundled images
 │   └── lib/
 │       ├── i18n/              # English/Spanish dictionaries
-│       └── lair/              # API bridge, types and the shared store
+│       ├── lair/              # API bridge, types and the shared store
+│       ├── debug-events.ts    # Types for the debug panel's events
+│       └── tauri.ts           # invoke() wrapper that records each call
 ├── src-tauri/                 # Rust backend
 │   ├── src/
 │   │   ├── lib.rs             # Builder, app state, window lifecycle and the CLI entry
@@ -141,12 +144,14 @@ once a site exists.
 │   │   ├── logs.rs            # Log sources and viewer
 │   │   ├── database.rs        # Database browser
 │   │   ├── tray.rs            # Tray icon and its menu
-│   │   └── autostart.rs       # Login item (Linux/XDG autostart)
+│   │   ├── autostart.rs       # Login item (Linux/XDG autostart)
+│   │   └── linux.rs           # WebKitGTK workarounds (NVIDIA on Wayland)
 │   ├── capabilities/          # Tauri permission grants
 │   └── tauri.conf.json        # Product name, window, CSP, bundling
 ├── caddy/                     # Lair's own Caddy modules (Go)
 │   ├── cert/                  # tls.get_certificate.lair: on-demand certificates
-│   └── wake/                  # http.handlers.lair_wake: start a dev server on request
+│   ├── wake/                  # http.handlers.lair_wake: start a dev server on request
+│   └── home/                  # Shared lookup of Lair's data directory
 ├── scripts/                   # build-caddy.sh and the click diagnostic
 └── .github/workflows/release.yml
 ```
@@ -251,7 +256,8 @@ git push origin v1.0.0
 ```
 
 The version lives in three places and must match: `package.json`,
-`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (`src-tauri/Cargo.lock`
+follows on the next build).
 
 ### In-app updates
 

@@ -18,13 +18,18 @@ jobs:
 
       - name: Add swap space
         # Linking the Tauri test binary with debug info can outgrow the
-        # runner's memory; swap turns a killed job into a slow one.
+        # runner's memory; swap turns a killed job into a slow one. Best
+        # effort: some runner sandboxes do not allow swapon.
         run: |
-          sudo fallocate -l 4G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          sudo swapon --show
+          if sudo swapon --show | grep -q .; then
+            sudo swapon --show
+            exit 0
+          fi
+          sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none || exit 0
+          sudo chmod 600 /swapfile || exit 0
+          sudo mkswap /swapfile || exit 0
+          sudo swapon /swapfile || true
+          sudo swapon --show || true
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

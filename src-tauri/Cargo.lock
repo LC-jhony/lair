@@ -2225,6 +2225,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "futures-util",
+ "libc",
  "log",
  "regex",
  "reqwest 0.12.28",

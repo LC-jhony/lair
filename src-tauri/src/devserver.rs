@@ -207,9 +207,13 @@ fn spawn(spec: &Spec) -> Result<tokio::process::Child, String> {
 fn kill_tree(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &format!("-{pid}")])
-            .status();
+        // Signal the child's process group directly. Spawning `kill -TERM
+        // -PID` is not safe: procps before 4.0 parses the negative pid as an
+        // option and can end up signaling the caller's own process group
+        // (which in CI kills the runner).
+        unsafe {
+            let _ = libc::killpg(pid as libc::pid_t, libc::SIGTERM);
+        }
     }
 
     let _ = child.start_kill();

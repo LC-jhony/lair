@@ -82,15 +82,15 @@ async fn serve_until_stopped() -> Result<(), String> {
         tld
     );
 
-    let status = ApiStatus {
-        sites: plan.routes.len(),
-        http: 80,
-        https: 443,
-        dns: running.dns_port,
-    };
-
     #[cfg(unix)]
     {
+        let status = ApiStatus {
+            sites: plan.routes.len(),
+            http: 80,
+            https: 443,
+            dns: running.dns_port,
+        };
+
         let api = api_listener(&data_dir)?;
 
         loop {
@@ -310,7 +310,7 @@ pub(crate) fn status_via_socket() -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn status_via_socket() -> Option<String> {
+pub(crate) fn status_via_socket() -> Option<String> {
     None
 }
 

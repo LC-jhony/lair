@@ -934,13 +934,13 @@ impl Running {
     pub fn kill_now(&mut self) {
         let _ = self.dns_stop.send(true);
         self.dns.abort();
-        let _ = self.caddy.start_kill();
+        kill_child_tree(&mut self.caddy);
 
         for (_, child) in self.fpm.iter_mut() {
-            let _ = child.start_kill();
+            kill_child_tree(child);
         }
         for (_, child) in self.reverb.iter_mut() {
-            let _ = child.start_kill();
+            kill_child_tree(child);
         }
         self.devs.kill_now();
         if let Some((task, stop)) = &self.wake {
@@ -951,13 +951,13 @@ impl Running {
 
     pub async fn stop(mut self) {
         let _ = self.dns_stop.send(true);
-        let _ = self.caddy.kill().await;
+        stop_child(&mut self.caddy).await;
 
         for (_, mut child) in self.fpm {
-            let _ = child.kill().await;
+            stop_child(&mut child).await;
         }
         for (_, mut child) in self.reverb {
-            let _ = child.kill().await;
+            stop_child(&mut child).await;
         }
         if let Some((task, stop)) = self.wake {
             let _ = stop.send(true);
@@ -965,6 +965,51 @@ impl Running {
         }
         self.devs.stop_all();
     }
+}
+
+/// Spawns a child in its own process group on Unix, so stopping it also
+/// reaches the workers it forks: PHP-FPM masters and Reverb's PHP process
+/// would otherwise leave pool workers behind when killed.
+fn own_group(command: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+}
+
+/// Stops a child and the process group it leads, gracefully first.
+async fn stop_child(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            let group = pid as libc::pid_t;
+            // A TERM lets PHP-FPM shut its workers down cleanly.
+            unsafe {
+                let _ = libc::killpg(group, libc::SIGTERM);
+            }
+            if tokio::time::timeout(Duration::from_secs(3), child.wait())
+                .await
+                .is_err()
+            {
+                unsafe {
+                    let _ = libc::killpg(group, libc::SIGKILL);
+                }
+                let _ = child.wait().await;
+            }
+            return;
+        }
+    }
+
+    let _ = child.kill().await;
+}
+
+/// Kills a child and its process group immediately (app exit).
+fn kill_child_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe {
+            let _ = libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    let _ = child.start_kill();
 }
 
 /// Everything the server needs for a configuration, built without Tauri so
@@ -1290,6 +1335,7 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
+            own_group(&mut command);
 
             // The runtime's managed php.ini carries the limits; the scan dir
             // loads the base extensions.
@@ -1323,6 +1369,7 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        own_group(&mut command);
 
         if let Ok(ini) = crate::binaries::config::path(data_dir, "php", version) {
             if ini.exists() {
@@ -1383,7 +1430,8 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
     // bind (it refuses to listen on an existing file).
     let _ = fs::remove_file(admin_socket(data_dir));
 
-    let mut caddy = tokio::process::Command::new(options.frankenphp)
+    let mut caddy_command = tokio::process::Command::new(options.frankenphp);
+    caddy_command
         .args(["run", "--config", &caddyfile_path.to_string_lossy()])
         // The Caddy modules read these: Lair's files and the local TLD.
         .env("LAIR_HOME", data_dir)
@@ -1391,7 +1439,9 @@ pub async fn start(options: Start<'_>) -> Result<Running, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    own_group(&mut caddy_command);
+    let mut caddy = caddy_command
         .spawn()
         .map_err(|error| format!("frankenphp: {error}"))?;
 
@@ -1436,8 +1486,8 @@ fn start_reverb(
         .map_err(|error| error.to_string())?;
     let stderr = log.try_clone().map_err(|error| error.to_string())?;
     let port = format!("--port={}", spec.port);
-
-    tokio::process::Command::new(php)
+    let mut command = tokio::process::Command::new(php);
+    command
         .args([
             "artisan",
             "reverb:start",
@@ -1452,7 +1502,9 @@ fn start_reverb(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr))
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    own_group(&mut command);
+    command
         .spawn()
         .map_err(|error| format!("{}: {error}", spec.site))
 }
@@ -1593,6 +1645,44 @@ mod tests {
             "frankenphp run --config /other/lair/server/Caddyfile",
             marker
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_child_stops_the_workers_it_forked() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        own_group(&mut command);
+        let mut child = command.spawn().expect("spawn sh");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .await
+            .expect("read worker pid");
+        let worker: i32 = line.trim().parse().expect("worker pid");
+        assert_eq!(unsafe { libc::kill(worker, 0) }, 0, "worker starts alive");
+
+        stop_child(&mut child).await;
+
+        let mut gone = false;
+        for _ in 0..30 {
+            let stat = std::fs::read_to_string(format!("/proc/{worker}/stat")).unwrap_or_default();
+            let zombie = stat
+                .split(')')
+                .nth(1)
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'));
+            if unsafe { libc::kill(worker, 0) } != 0 || zombie {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(gone, "worker {worker} survived stopping its parent");
     }
 
     #[test]

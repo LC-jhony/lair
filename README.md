@@ -76,7 +76,10 @@ hides Lair back to the tray, where the server keeps running.
 - **Rust** stable (the crate uses edition 2024)
 - **Bun** 1.4+ (the release workflow pins 1.4.4) or npm with Node 20+
 - **Linux** system packages:
-  `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+  `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev rpm`
+  - Ubuntu/Debian also needs `libnss3-tools` for `certutil` (used to trust the local
+    certificate authority in Chrome/Chromium NSS databases).
+  - Fedora/RHEL uses `nss-tools` instead of `libnss3-tools`.
 - **Windows**: the Microsoft Edge WebView2 runtime
 - **macOS**: Xcode command line tools
 

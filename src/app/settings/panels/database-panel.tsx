@@ -59,11 +59,9 @@ import {
   type DatabaseTable,
   type QueryResult,
 } from "@/lib/lair/api"
-import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 
 import {
-  DaemonOffline,
   EmptyState,
   PanelHeader,
   SettingsSection,
@@ -119,7 +117,6 @@ type Mode = "editor" | "erd" | "schema"
 
 export function DatabasePanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const [connections, setConnections] = useState<DatabaseConnection[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])
@@ -230,18 +227,6 @@ export function DatabasePanel() {
     [tables]
   )
 
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("database.title")}
-          description={t("database.desc")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   if (!runningInTauri) {
     return (

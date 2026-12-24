@@ -26,13 +26,11 @@ import {
   useRuntimeManager,
   type RuntimeRow as RuntimeRowData,
 } from "@/hooks/use-runtime-manager"
-import { useDaemon } from "@/hooks/use-server"
 import { openRuntimeIni, revealRuntimeIni } from "@/lib/lair/api"
 import { useT } from "@/lib/i18n"
 import type { RuntimeKind } from "@/lib/lair/types"
 
 import {
-  DaemonOffline,
   EmptyState,
   FieldRow,
   PanelHeader,
@@ -476,18 +474,8 @@ function NpmSection() {
 
 export function PhpPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const php = useRuntimeManager("php")
   const franken = useRuntimeManager("frankenphp")
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader title="PHP" description={t("runtime.php_desc")} />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -521,17 +509,7 @@ export function PhpPanel() {
 
 export function NodePanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const node = useRuntimeManager("node")
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader title="Node" description={t("runtime.node_desc")} />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   return (
     <div className="flex flex-col gap-6">

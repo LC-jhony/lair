@@ -14,13 +14,12 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useLogs, type LogView } from "@/hooks/use-local-tools"
-import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 import type { LogSource } from "@/lib/lair/api"
 import type { LogLevel } from "@/lib/lair/types"
 
 import { StatTile } from "../components/stat-tile"
-import { DaemonOffline, PanelHeader } from "../components/settings-primitives"
+import { PanelHeader } from "../components/settings-primitives"
 
 type LevelFilter = "all" | LogLevel
 type Tone = "debug" | "info" | "warn" | "error"
@@ -141,7 +140,6 @@ function LogRow({
 
 export function LogsPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const logs = useLogs()
   const { reload } = logs
   const [filter, setFilter] = useState<LevelFilter>("all")
@@ -206,18 +204,6 @@ export function LogsPanel() {
     const timer = window.setInterval(() => void reload(), 2000)
     return () => window.clearInterval(timer)
   }, [follow, reload])
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("logs.title")}
-          description={t("logs.desc_offline")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   return (
     <div className="flex flex-col gap-4">

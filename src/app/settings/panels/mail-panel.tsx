@@ -22,11 +22,9 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { useMail } from "@/hooks/use-local-tools"
-import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 import { readMail, type MailMessage } from "@/lib/lair/api"
 
-import { DaemonOffline, PanelHeader } from "../components/settings-primitives"
 
 /** The SMTP catcher's default port, mirroring `mail::DEFAULT_PORT`. */
 const DEFAULT_SMTP_PORT = 2525
@@ -100,7 +98,6 @@ function MailEmpty({ title, text }: { title: string; text: string }) {
 
 export function MailPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const catcher = useMail()
   const [opened, setOpened] = useState<{
     message: MailMessage
@@ -108,18 +105,6 @@ export function MailPanel() {
   } | null>(null)
   const [readerTab, setReaderTab] = useState<ReaderTab>("body")
   const [copied, setCopied] = useState(false)
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("mail.title")}
-          description={t("mail.desc_offline")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   // The pill follows the real SMTP catcher; the browser has none.
   const serverRunning = Boolean(catcher.server)

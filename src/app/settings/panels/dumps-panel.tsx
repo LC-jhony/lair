@@ -13,13 +13,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useDumpsFeed } from "@/hooks/use-local-tools"
-import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 import type { DumpEntryKind } from "@/lib/lair/types"
 
 import { StatTile } from "../components/stat-tile"
 import {
-  DaemonOffline,
   EmptyState,
   PanelHeader,
 } from "../components/settings-primitives"
@@ -56,23 +54,10 @@ const methodStyles: Record<string, string> = {
 
 export function DumpsPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const dumps = useDumpsFeed()
   const [filter, setFilter] = useState<DumpFilter>("all")
   const [query, setQuery] = useState("")
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("dumps.title")}
-          description={t("dumps.desc_offline")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   const visibleRequests = dumps.requests
     .map((request) => ({

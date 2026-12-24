@@ -23,7 +23,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { useDaemon } from "@/hooks/use-server"
 import { useServices, type ManagedService } from "@/hooks/use-services"
 import { useSettings } from "@/hooks/use-settings"
 import {
@@ -37,7 +36,6 @@ import { useT, type TranslationKey } from "@/lib/i18n"
 import type { ServiceCategory } from "@/lib/lair/types"
 
 import {
-  DaemonOffline,
   EmptyState,
   PanelHeader,
   SettingsSection,
@@ -115,21 +113,8 @@ function formatSize(bytes?: number) {
 
 export function ServicesPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const manager = useServices()
   const [expanded, setExpanded] = useState<string | null>(null)
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("services.title")}
-          description={t("services.desc_offline")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   return (
     <div className="flex flex-col gap-6">

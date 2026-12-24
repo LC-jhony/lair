@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useRuntimeManager } from "@/hooks/use-runtime-manager"
-import { useDaemon, useServer } from "@/hooks/use-server"
+import { useDaemon } from "@/hooks/use-server"
 import { useSettings } from "@/hooks/use-settings"
 import { useSites } from "@/hooks/use-sites"
 import { openExternal } from "@/lib/lair/api"
@@ -27,7 +27,6 @@ import { useT } from "@/lib/i18n"
 import type { Site } from "@/lib/lair/types"
 
 import {
-  DaemonOffline,
   EmptyState,
   FieldList,
   FieldRow,
@@ -66,33 +65,20 @@ function runtimeOptions(
 
 export function SitesPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
+  const { daemonRunning } = useDaemon()
   const manager = useSites()
-  const server = useServer()
   const { config } = useSettings()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const selected =
     manager.sites.find((site) => site.id === selectedId) ?? manager.sites[0]
 
   function openSite(address: string) {
-    if (server.status && !server.status.running) {
+    if (!daemonRunning) {
       toast.warning(t("server.stopped_open"))
       return
     }
 
     void openExternal(siteUrl(address, config))
-  }
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("sites.title")}
-          description={t("sites.desc")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
   }
 
   return (

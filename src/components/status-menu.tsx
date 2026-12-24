@@ -189,71 +189,65 @@ export function StatusMenuContent({
         </div>
       </header>
 
-      {daemonRunning ? (
-        <section className="px-1.5 py-2">
-          <SectionLabel>{t("services.title")}</SectionLabel>
-          <ul className="space-y-0.5">
-            {services.map((service) => (
-              <li
-                key={service.id}
-                className="flex items-center gap-2 px-1.5 text-xs"
-              >
-                <StatusDot
-                  tone={service.status === "running" ? "success" : "muted"}
-                />
-                <span className="min-w-0 flex-1 truncate">{service.name}</span>
-                <span className="max-w-28 truncate font-mono text-[11px] text-muted-foreground">
-                  {service.port ? `:${service.port}` : service.status}
-                </span>
-              </li>
-            ))}
-            {services.length === 0 ? (
-              <li className="px-1.5 text-xs text-muted-foreground">
-                {t("menu.no_services")}
-              </li>
-            ) : null}
-          </ul>
-        </section>
-      ) : null}
+      <section className="px-1.5 py-2">
+        <SectionLabel>{t("services.title")}</SectionLabel>
+        <ul className="space-y-0.5">
+          {services.map((service) => (
+            <li
+              key={service.id}
+              className="flex items-center gap-2 px-1.5 text-xs"
+            >
+              <StatusDot
+                tone={service.status === "running" ? "success" : "muted"}
+              />
+              <span className="min-w-0 flex-1 truncate">{service.name}</span>
+              <span className="max-w-28 truncate font-mono text-[11px] text-muted-foreground">
+                {service.port ? `:${service.port}` : service.status}
+              </span>
+            </li>
+          ))}
+          {services.length === 0 ? (
+            <li className="px-1.5 text-xs text-muted-foreground">
+              {t("menu.no_services")}
+            </li>
+          ) : null}
+        </ul>
+      </section>
 
       <Divider />
 
-      {daemonRunning ? (
-        <>
-          <div className="px-1.5 pt-1">
-            <SectionLabel>{t("sites.title")}</SectionLabel>
-          </div>
-          {sites.length === 0 ? (
-            <Row icon={null} disabled>
-              {t("menu.no_sites")}
-            </Row>
-          ) : (
-            sites.map((site) => (
-              <Row
-                key={site.id}
-                icon={
-                  site.address.endsWith(config.domain) ? (
-                    <LockIcon />
-                  ) : (
-                    <GlobeIcon />
-                  )
-                }
-                onClick={() => void openExternal(siteUrl(site.address, config))}
-              >
-                <span className="truncate">{site.address}</span>
-                <span className="ml-auto font-mono text-[11px] text-muted-foreground">
-                  {site.phpVersion}
-                </span>
-              </Row>
-            ))
-          )}
-          <Row icon={<Share2Icon />} onClick={() => onSelect("sites")}>
-            {t("menu.manage_sites")}
+      <div className="px-1.5 pt-1">
+        <SectionLabel>{t("sites.title")}</SectionLabel>
+      </div>
+      {sites.length === 0 ? (
+        <Row icon={null} disabled>
+          {t("menu.no_sites")}
+        </Row>
+      ) : (
+        sites.map((site) => (
+          <Row
+            key={site.id}
+            icon={
+              site.address.endsWith(config.domain) ? (
+                <LockIcon />
+              ) : (
+                <GlobeIcon />
+              )
+            }
+            onClick={() => void openExternal(siteUrl(site.address, config))}
+          >
+            <span className="truncate">{site.address}</span>
+            <span className="ml-auto font-mono text-[11px] text-muted-foreground">
+              {site.phpVersion}
+            </span>
           </Row>
+        ))
+      )}
+      <Row icon={<Share2Icon />} onClick={() => onSelect("sites")}>
+        {t("menu.manage_sites")}
+      </Row>
 
-          <Divider />
-        </>
-      ) : null}
+      <Divider />
 
       <Row icon={<MailIcon />} onClick={() => onSelect("mail")}>
         {t("mail.title")}

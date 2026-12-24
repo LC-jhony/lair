@@ -15,12 +15,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useDebugger } from "@/hooks/use-local-tools"
-import { useDaemon } from "@/hooks/use-server"
 import { useT } from "@/lib/i18n"
 
 import { StatTile } from "../components/stat-tile"
 import {
-  DaemonOffline,
   FieldList,
   FieldRow,
   PanelHeader,
@@ -38,24 +36,11 @@ const ideOptions = [
 
 export function DebuggerPanel() {
   const t = useT()
-  const { daemonRunning, setDaemonRunning } = useDaemon()
   const debuggerTool = useDebugger()
   const debuggerState = debuggerTool.state
   const [file, setFile] = useState("")
   const [line, setLine] = useState("")
   const [query, setQuery] = useState("")
-
-  if (!daemonRunning) {
-    return (
-      <div className="flex flex-col gap-6">
-        <PanelHeader
-          title={t("debugger.title")}
-          description={t("debugger.desc_offline")}
-        />
-        <DaemonOffline onStart={() => setDaemonRunning(true)} />
-      </div>
-    )
-  }
 
   function add() {
     if (!file.trim() || !line.trim()) {

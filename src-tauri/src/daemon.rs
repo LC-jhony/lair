@@ -82,8 +82,8 @@ async fn serve_until_stopped() -> Result<(), String> {
     {
         let status = ApiStatus {
             sites: plan.routes.len(),
-            http: 80,
-            https: 443,
+            http: settings.http_port,
+            https: settings.https_port,
             dns: running.dns_port,
         };
 
@@ -359,8 +359,8 @@ mod tests {
     fn api_answers_status_and_stop() {
         let status = ApiStatus {
             sites: 3,
-            http: 80,
-            https: 443,
+            http: 8080,
+            https: 8443,
             dns: 53535,
         };
         let devs = crate::devserver::Supervisor::new(Vec::new());
@@ -368,6 +368,8 @@ mod tests {
         let (reply, stop) = answer(&serde_json::json!({"command": "status"}), &status, &devs);
         assert_eq!(reply["running"], true);
         assert_eq!(reply["sites"], 3);
+        assert_eq!(reply["httpPort"], 8080);
+        assert_eq!(reply["httpsPort"], 8443);
         assert_eq!(reply["dnsPort"], 53535);
         assert_eq!(reply["devServers"], serde_json::json!([]));
         assert!(!stop);

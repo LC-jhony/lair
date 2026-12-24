@@ -44,10 +44,6 @@ async fn serve_until_stopped() -> Result<(), String> {
     let settings = settings::load(&data_dir);
     let sites = sites::load(&data_dir);
 
-    if sites.is_empty() {
-        return Err("there are no sites to serve yet: open Lair once".to_string());
-    }
-
     let debug = debugger::load(&data_dir);
     let domain = settings.domain.clone();
     let tld = domain.trim_start_matches('.').to_string();

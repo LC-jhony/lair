@@ -1910,10 +1910,9 @@ async fn prepare_server(app: &AppHandle, state: &AppState) -> Result<Prepared, S
     let tld = domain.trim_start_matches('.').to_string();
     let sites = state.sites.lock().await.clone();
 
-    if sites.is_empty() {
-        return Err("there are no sites to serve yet".to_string());
-    }
-
+    // Starting with no sites is fine: the server still answers the local TLD
+    // with the catch-all page, and the UI stays usable while the first
+    // project is created.
     let debug = state.debugger.lock().await.clone();
     let plan = server::plan(&state.data_dir, &sites, &domain, &debug)?;
 

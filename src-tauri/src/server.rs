@@ -1760,6 +1760,28 @@ mod tests {
     }
 
     #[test]
+    fn caddyfile_serves_the_catch_all_before_any_site_exists() {
+        let ports = Ports {
+            http: 8080,
+            https: 8443,
+        };
+        let text = caddyfile(
+            Path::new("/data"),
+            &[],
+            ports,
+            Modules {
+                certs: true,
+                wake: false,
+            },
+        );
+
+        assert!(text.contains("http://:8080 {"), "{text}");
+        assert!(text.contains("https://:8443 {"), "{text}");
+        assert!(text.contains("rewrite * /not-found.html"), "{text}");
+        assert!(!text.contains("php_fastcgi"), "{text}");
+    }
+
+    #[test]
     fn caddyfile_answers_unknown_names_with_a_page() {
         let ports = Ports {
             http: 8080,

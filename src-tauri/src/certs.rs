@@ -334,6 +334,16 @@ fn nss_databases(home: &Path) -> Vec<PathBuf> {
     databases
 }
 
+/// Whether the NSS tools (`certutil`) are available on this machine.
+fn has_certutil() -> bool {
+    Command::new("certutil")
+        .arg("-H")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
 fn certutil(args: &[&str]) -> Result<(), String> {
     let output = Command::new("certutil")
         .args(args)
@@ -377,7 +387,16 @@ fn nss_has(db: &Path, ca_pem: &str) -> bool {
 }
 
 /// Adds the authority to Chrome's NSS databases (no administrator needed).
-fn trust_nss(home: &Path, ca: &Path) -> Result<(), String> {
+/// Returns `false` when the NSS tools are not installed, so the rest of the
+/// trust store can still be configured instead of failing the whole step.
+fn trust_nss(home: &Path, ca: &Path) -> Result<bool, String> {
+    if !has_certutil() {
+        log::warn!(
+            "certutil is not installed: skipping Chrome/Chromium certificate trust (install libnss3-tools on Debian/Ubuntu or nss-tools on Fedora/RHEL)"
+        );
+        return Ok(false);
+    }
+
     let pem = fs::read_to_string(ca).map_err(|error| error.to_string())?;
 
     for db in nss_databases(home) {
@@ -409,7 +428,7 @@ fn trust_nss(home: &Path, ca: &Path) -> Result<(), String> {
         ])?;
     }
 
-    Ok(())
+    Ok(true)
 }
 
 fn remove_nss(home: &Path) {
@@ -511,7 +530,7 @@ pub fn trust(data_dir: &Path) -> Result<String, String> {
     let user = user_name();
 
     // Chrome and the Chromium family read NSS databases, not the system store.
-    trust_nss(&home, &cert)?;
+    let nss_trusted = trust_nss(&home, &cert)?;
 
     let (dir, update) = anchors()
         .into_iter()
@@ -562,7 +581,11 @@ pub fn trust(data_dir: &Path) -> Result<String, String> {
         }
     }
 
-    Ok("the certificate is trusted by the system and your browsers".to_string())
+    if nss_trusted {
+        Ok("the certificate is trusted by the system and your browsers".to_string())
+    } else {
+        Ok("the certificate is trusted by the system and Firefox; Chrome/Chromium trust was skipped because certutil is not installed (install libnss3-tools on Debian/Ubuntu or nss-tools on Fedora/RHEL)".to_string())
+    }
 }
 
 /// Removes the authority from every store, asking for the administrator

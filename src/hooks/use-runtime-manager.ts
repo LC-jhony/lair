@@ -103,7 +103,7 @@ export function useRuntimeManager(kind: RuntimeKind) {
   const [versions, setVersions] = useState<RuntimePackage[]>([])
   const [installed, setInstalled] = useState<string[]>([])
   const [defaultVersion, setDefaultVersion] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(runningInTauri)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [progress, setProgress] = useState<RuntimeProgress | null>(null)
@@ -156,6 +156,10 @@ export function useRuntimeManager(kind: RuntimeKind) {
       } catch (cause) {
         if (!cancelled) {
           setError(runtimeError(cause))
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false)
         }
       }
     })()

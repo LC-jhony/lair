@@ -30,6 +30,7 @@ export function useServices() {
   const t = useT()
   const { config } = useLair()
   const [live, setLive] = useState<ServiceInfo[] | null>(null)
+  const [loading, setLoading] = useState(runningInTauri)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -38,11 +39,15 @@ export function useServices() {
       return
     }
 
+    setLoading(true)
+
     try {
       setLive(await listServices(config.updateChannel))
       setError(null)
     } catch (cause) {
       setError(serviceError(cause))
+    } finally {
+      setLoading(false)
     }
   }, [config.updateChannel])
 
@@ -153,6 +158,7 @@ export function useServices() {
 
   return {
     services,
+    loading,
     error,
     busy,
     refresh,

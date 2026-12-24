@@ -161,8 +161,8 @@ export function ServicesPanel() {
 
       {manager.services.length === 0 ? (
         <EmptyState
-          title={t("services.none")}
-          description={t("services.none_desc")}
+          title={manager.loading ? t("runtime.loading") : t("services.none")}
+          description={manager.loading ? undefined : t("services.none_desc")}
         />
       ) : null}
     </div>
